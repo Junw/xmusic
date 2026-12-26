@@ -43,7 +43,7 @@
   <string name="car_shell_exit">退出车机模式</string>
   <string name="car_shell_offline">已显示缓存内容</string>
   <string name="car_shell_partial">部分来源暂不可用</string>
-  <string name="car_shell_tracks">%1$d 首</string>
-  <string name="car_shell_audio">音质</string>
-  <string name="car_shell_normal">标准</string>
+  <plurals name="car_shell_tracks">
+    <item quantity="other">%1$d 首</item>
+  </plurals>
 </resources>

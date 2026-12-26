@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,12 +34,15 @@ import com.startips.xmusic.playback.PlaybackUiState
 import kotlinx.coroutines.delay
 
 @Composable
+internal fun trackCountLabel(count: Int) = pluralStringResource(R.plurals.car_shell_tracks, count, count)
+
+@Composable
 internal fun CarPill(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
   Box(
     Modifier.clip(CircleShape).background(carInk().copy(if (selected) .21f else .07f))
       .clickable(enabled = enabled, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 18.dp),
     contentAlignment = Alignment.Center,
-  ) { CarText(label, 16, selected) }
+  ) { CarText(label, 16, bold = selected) }
 }
 
 @Composable
@@ -51,7 +55,7 @@ internal fun CarTrackRow(track: MusicTrack, playing: Boolean, favorite: Boolean,
   ) {
     CarArt(track.img, 54.dp)
     Column(Modifier.weight(1f)) {
-      CarText(track.name, 19, true)
+      CarText(track.name, 19, bold = true)
       CarText(listOf(track.singer, track.albumName).filter { it.isNotBlank() }.joinToString(" · "), 15, muted = true)
     }
     if (playing) Icon(Icons.Rounded.GraphicEq, null, Modifier.size(24.dp))
@@ -85,7 +89,7 @@ internal fun CarTracks(tracks: List<MusicTrack>, current: String?, favorites: Se
 internal fun BrowseHeader(title: String, back: (() -> Unit)? = null, search: (() -> Unit)? = null) {
   Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
     if (back != null) CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp, onClick = back)
-    CarText(title, 28, true, modifier = Modifier.weight(1f))
+    CarText(title, 28, bold = true, modifier = Modifier.weight(1f))
     if (search != null) {
       Row(
         Modifier.clip(CircleShape).background(carInk().copy(.08f)).clickable(onClick = search)
@@ -142,8 +146,8 @@ internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, preview:
       LazyColumn(Modifier.fillMaxSize()) {
         items(lists, key = { it.id }) { list ->
           Row(Modifier.fillMaxWidth().clickable { selected = list.id }.height(76.dp), verticalAlignment = Alignment.CenterVertically) {
-            CarText(list.name, 20, true, modifier = Modifier.weight(1f))
-            CarText(stringResource(R.string.car_shell_tracks, counts[list.id] ?: 0), 16, muted = true)
+            CarText(list.name, 20, bold = true, modifier = Modifier.weight(1f))
+            CarText(trackCountLabel(counts[list.id] ?: 0), 16, muted = true)
           }
         }
       }

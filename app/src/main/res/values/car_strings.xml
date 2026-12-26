@@ -43,7 +43,8 @@
   <string name="car_shell_exit">Exit car mode</string>
   <string name="car_shell_offline">Showing cached music</string>
   <string name="car_shell_partial">Some results unavailable</string>
-  <string name="car_shell_tracks">%1$d tracks</string>
-  <string name="car_shell_audio">Sound quality</string>
-  <string name="car_shell_normal">Standard</string>
+  <plurals name="car_shell_tracks">
+    <item quantity="one">%1$d track</item>
+    <item quantity="other">%1$d tracks</item>
+  </plurals>
 </resources>

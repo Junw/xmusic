@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -59,7 +60,7 @@ internal fun CarShell(
   // Full interaction testing is confined to a debug AVD until a trusted
   // parked-state provider is available. Never infer parking from speed.
   val preview = BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish")
-  val reduced = PowerSaveMonitor.rememberPowerSaveMode() || !preview
+  val reduced = PowerSaveMonitor.rememberPowerSaveMode() || !settings.dynamicBg
   val ink = carInk()
   val dark = ink == Color.White
   val accent = state.coverSeedColor?.takeIf { settings.dynamicCoverColor } ?: Color(0xFFCA874C)
@@ -112,7 +113,7 @@ internal fun CarShell(
       val compact = maxWidth < 800.dp || maxHeight < 420.dp
       val space = if (wide) 24.dp else 10.dp
       Row(Modifier.fillMaxSize().padding(space), horizontalArrangement = Arrangement.spacedBy(space)) {
-        if (!focus) CarRail(tab, reduced, ::select, settingsAction)
+        if (!focus || compact) CarRail(tab, reduced, ::select, settingsAction)
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           val now = tab == CarTab.Now
           val fraction = if (wide) .44f else .51f
@@ -134,11 +135,19 @@ internal fun CarShell(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             CarTransport(
-              state, state.currentTrack?.id in favorites, wide,
-              Modifier.fillMaxWidth(if (compact && now) 1f else fraction),
+              state, state.currentTrack?.id in favorites, wide, compact,
+              Modifier.fillMaxWidth(fraction),
               onStart = { select(CarTab.Library) },
             )
-            if (!now) {
+            if (compact && now) {
+              Spacer(Modifier.weight(1f))
+              CarAction(
+                if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                R.string.car_shell_favorite, 62.dp, liked = state.currentTrack?.id in favorites,
+                enabled = state.currentTrack != null,
+              ) { AppGraph.playbackManager.toggleCurrentFavorite() }
+              CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 62.dp) { queue = !queue }
+            } else if (!now) {
               val track = state.currentTrack
               Row(
                 Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) }.padding(horizontal = 12.dp),
@@ -146,7 +155,7 @@ internal fun CarShell(
               ) {
                 CarArt(track?.img, if (wide) 62.dp else 48.dp)
                 Column(Modifier.weight(1f)) {
-                  CarText(track?.name ?: stringResource(R.string.car_shell_unavailable), 19, true)
+                  CarText(track?.name ?: stringResource(R.string.car_shell_unavailable), 19, bold = true)
                   if (track != null) CarText(track.singer, 16, muted = true)
                 }
               }
@@ -163,7 +172,7 @@ internal fun CarShell(
 }
 
 @Composable
-internal fun CarText(text: String, size: Int, bold: Boolean = false, muted: Boolean = false, modifier: Modifier = Modifier) {
+internal fun CarText(text: String, size: Int, modifier: Modifier = Modifier, bold: Boolean = false, muted: Boolean = false) {
   Text(
     text, modifier, color = carInk().copy(if (muted) .69f else 1f),
     fontSize = size.sp, lineHeight = (size * 1.3f).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -178,9 +187,58 @@ internal fun CarArt(url: String?, side: Dp) {
       Brush.linearGradient(listOf(Color(0xFF539DA1), Color(0xFF355479), Color(0xFF493A64))),
     ), contentAlignment = Alignment.Center,
   ) {
-    Icon(Icons.Rounded.GraphicEq, null, Modifier.size(side * .54f), tint = Color.White.copy(.75f))
+    if (side >= 140.dp) {
+      CoastPlaceholder()
+    } else {
+      Icon(Icons.Rounded.GraphicEq, null, Modifier.size(side * .54f), tint = Color.White.copy(.75f))
+    }
     if (!url.isNullOrBlank()) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
   }
+}
+
+// A local illustration keeps the hero artwork stable while Coil loads or the device is offline.
+@Composable
+private fun CoastPlaceholder() {
+  Spacer(Modifier.fillMaxSize().drawWithCache {
+    val w = size.width
+    val h = size.height
+    val sun = Offset(w * .59f, h * .43f)
+    val sky = Brush.verticalGradient(
+      0f to Color(0xFF4687A0), .25f to Color(0xFFEEB398), .51f to Color(0xFFFFCA84),
+      .52f to Color(0xFFE29975), .72f to Color(0xFF457E8C), 1f to Color(0xFF12354B),
+    )
+    val glow = Brush.radialGradient(listOf(Color(0xAAFFF3AF), Color.Transparent), sun, w * .31f)
+    val distant = Path().apply {
+      moveTo(0f, .35f*h)
+      cubicTo(.15f*w, .39f*h, .16f*w, .5f*h, .48f*w, .535f*h)
+      lineTo(0f, .535f*h)
+      close()
+    }
+    val shore = Path().apply {
+      moveTo(w, h*.55f)
+      cubicTo(w*.91f, h*.66f, w*.81f, h*.60f, w*.65f, h*.69f)
+      cubicTo(w*.49f, h*.78f, w*.38f, h*.71f, 0f, h*.92f)
+      lineTo(0f, h)
+      lineTo(w, h)
+      close()
+    }
+    val waves = List(36) { i ->
+      val y = h * (.526f + .0045f * i)
+      val x = sun.x + ((i * 17) % 13 - 6) * .007f * w
+      val width = (.015f + .007f * (i * 11 % 9)) * w
+      Offset(x - width, y) to Offset(x + width, y)
+    }
+    onDrawBehind {
+      drawRect(sky)
+      drawRect(glow)
+      drawCircle(Color(0xFFFFF3BF), w * .069f, sun)
+      drawPath(distant, Color(0xFF7B7782))
+      waves.forEachIndexed { i, (a, b) ->
+        drawLine(Color(0xFFFFEEC0).copy(.79f - .019f*i), a, b, h * .0025f)
+      }
+      drawPath(shore, Color(0xFF16354A))
+    }
+  })
 }
 
 @Composable
@@ -205,13 +263,15 @@ internal fun CarAction(
 }
 
 @Composable
-private fun CarTransport(state: PlaybackUiState, favorite: Boolean, wide: Boolean, modifier: Modifier, onStart: () -> Unit) {
+private fun CarTransport(
+  state: PlaybackUiState, favorite: Boolean, wide: Boolean, compact: Boolean, modifier: Modifier, onStart: () -> Unit,
+) {
   val player = AppGraph.playbackManager
   val available = state.currentTrack != null
   val size = if (wide) 76.dp else 62.dp
   val playing = state.isPlaying
   BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-    val extra = maxWidth >= size * 5 + 16.dp
+    val extra = !compact && maxWidth >= size * 5 + 16.dp
     Row(Modifier.widthIn(max = 484.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
       if (extra) {
         val (icon, label) = when (state.playMode) {

@@ -49,6 +49,15 @@ internal fun CarNowPlaying(
       onDismiss = { quality = false },
     )
   }
+  if (compact && queue) {
+    Column(modifier) {
+      BrowseHeader(stringResource(R.string.car_shell_queue), back = { onQueue(false) })
+      Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+        CarQueue(state, favorites, preview)
+      }
+    }
+    return
+  }
   Row(modifier) {
     BoxWithConstraints(Modifier.fillMaxWidth(if (compact) 1f else fraction).fillMaxHeight().padding(horizontal = 14.dp)) {
       val side = minOf(maxWidth * .79f, maxHeight - if (wide) 155.dp else 120.dp).coerceIn(60.dp, 350.dp)
@@ -56,7 +65,7 @@ internal fun CarNowPlaying(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { CarArt(track?.img, side) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
-            CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 30 else 22, true)
+            CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 30 else 22, bold = true)
             val subtitle = when {
               state.errorMessage != null -> state.errorMessage
               state.isLoadingUrl || state.isBuffering -> stringResource(R.string.car_shell_loading)
@@ -98,7 +107,7 @@ internal fun CarNowPlaying(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
-            CarText(stringResource(R.string.car_shell_start), if (wide) 23 else 17, true)
+            CarText(stringResource(R.string.car_shell_start), if (wide) 23 else 17, bold = true)
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
               CarPill(stringResource(R.string.car_shell_discover), true, onClick = onDiscover)
               CarPill(stringResource(R.string.car_shell_library), false, onClick = onLibrary)
@@ -113,16 +122,18 @@ internal fun CarNowPlaying(
 
 @Composable
 private fun CarProgress(fallbackDuration: Double) {
-  val progress by AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
-  val duration = progress.durationSec.takeIf { it > 0 } ?: fallbackDuration
+  val progress = AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
+  val position by remember(progress) { derivedStateOf { progress.value.positionSec.toInt().toDouble() } }
+  val total by remember(progress) { derivedStateOf { progress.value.durationSec } }
+  val duration = total.takeIf { it > 0 } ?: fallbackDuration
   val ink = carInk()
   Spacer(Modifier.height(12.dp))
   LinearProgressIndicator(
-    progress = { if (duration > 0) (progress.positionSec / duration).toFloat().coerceIn(0f, 1f) else 0f },
+    progress = { if (duration > 0) (position / duration).toFloat().coerceIn(0f, 1f) else 0f },
     modifier = Modifier.fillMaxWidth().height(6.dp), color = ink, trackColor = ink.copy(.18f),
   )
   Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-    CarText(formatPlayTime(progress.positionSec), 15, muted = true)
+    CarText(formatPlayTime(position), 15, muted = true)
     CarText(formatPlayTime(duration), 15, muted = true)
   }
 }
@@ -141,7 +152,7 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, preview: Boolean) {
     for (offset in range) {
       val active = offset == 0
       val font = if (active) (if (wide) 32 else 23) else (if (wide) 23 else 17)
-      CarText(lines.getOrNull(current + offset)?.text.orEmpty(), font, active, muted = !active)
+      CarText(lines.getOrNull(current + offset)?.text.orEmpty(), font, bold = active, muted = !active)
     }
   }
 }

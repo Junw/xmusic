@@ -115,11 +115,11 @@ internal fun CarDiscover(
         }
         Shortcut(R.string.car_shell_radio, state.privateRadioError.orEmpty(), Color(0xFF7263BF),
           enabled = !state.privateRadioLoading && status is UserApiStatus.Ready) { player.togglePrivateRadio() }
-        Shortcut(R.string.car_shell_favorites, stringResource(R.string.car_shell_tracks, liked.size), Color(0xFFCA5570),
+        Shortcut(R.string.car_shell_favorites, trackCountLabel(liked.size), Color(0xFFCA5570),
           enabled = liked.isNotEmpty()) { liked.firstOrNull()?.let { player.playTrack(it, liked) } }
       }
       if (!preview) {
-        CarText(stringResource(R.string.car_shell_downloads), 21, true)
+        CarText(stringResource(R.string.car_shell_downloads), 21, bold = true)
         downloaded.take(6).forEach { song ->
           CarTrackRow(song, song.id == state.currentTrack?.id, song.id in favorites) { player.playTrack(song, downloaded) }
         }
@@ -134,7 +134,7 @@ internal fun CarDiscover(
       val boards = cachedSection<LeaderboardItem>("$source/board/$retry",
         read = { cache.readCachedLeaderboards(source)?.data },
         fetch = { cache.fetchLeaderboards(source) })
-      CarText(stringResource(R.string.car_shell_featured), 21, true)
+      CarText(stringResource(R.string.car_shell_featured), 21, bold = true)
       SectionInfo(featured) { retry++ }
       LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         items(featured.items.take(10)) { entry ->
@@ -145,11 +145,11 @@ internal fun CarDiscover(
             chart = false
           }, verticalArrangement = Arrangement.spacedBy(7.dp)) {
             CarArt(entry.img, 160.dp)
-            CarText(entry.name, 16, true)
+            CarText(entry.name, 16, bold = true)
           }
         }
       }
-      if (boards.items.isNotEmpty()) CarText(stringResource(R.string.car_shell_charts), 21, true)
+      if (boards.items.isNotEmpty()) CarText(stringResource(R.string.car_shell_charts), 21, bold = true)
       SectionInfo(boards) { retry++ }
       Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         boards.items.take(8).forEach { board ->
@@ -174,7 +174,7 @@ private fun RowScope.Shortcut(label: Int, subtitle: String, color: Color, enable
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Column(Modifier.weight(1f)) {
-      CarText(stringResource(label), 19, true, muted = !enabled)
+      CarText(stringResource(label), 19, bold = true, muted = !enabled)
       if (subtitle.isNotBlank()) CarText(subtitle, 15, muted = true)
     }
     if (enabled) Icon(Icons.Rounded.PlayArrow, null, Modifier.size(32.dp))
