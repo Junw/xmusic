@@ -70,6 +70,7 @@ internal interface RailTrayGlass {
 internal interface RailLensEffect {
   fun create(
     layerSize: Size,
+    origin: Offset,
     density: Float,
     centerX: Float,
     centerY: Float,
@@ -89,10 +90,10 @@ internal fun createRailTrayGlass(backdrop: CarBackdrop): RailTrayGlass? {
   }
 }
 
-internal fun createRailLensEffect(dark: Boolean): RailLensEffect? {
+internal fun createRailLensEffect(backdrop: CarBackdrop): RailLensEffect? {
   if (Build.VERSION.SDK_INT < 33) return null
   return try {
-    RefractiveLensEffect(dark)
+    RefractiveLensEffect(backdrop)
   } catch (e: RuntimeException) {
     Log.w("CarGlass", "Cannot initialize lens RenderEffect, using canvas", e)
     null
@@ -145,13 +146,15 @@ private class RefractiveTrayGlass(backdrop: CarBackdrop) : RailTrayGlass {
 }
 
 @RequiresApi(33)
-private class RefractiveLensEffect(dark: Boolean) : RailLensEffect {
+private class RefractiveLensEffect(backdrop: CarBackdrop) : RailLensEffect {
   private val shader = RuntimeShader(LENS_OVER_CONTENT_SHADER).apply {
-    setFloatUniform("dark", if (dark) 1f else 0f)
+    setInputShader("wallpaper", backdrop.sampler())
+    setFloatUniform("dark", if (backdrop.dark) 1f else 0f)
   }
 
   override fun create(
     layerSize: Size,
+    origin: Offset,
     density: Float,
     centerX: Float,
     centerY: Float,
@@ -160,6 +163,7 @@ private class RefractiveLensEffect(dark: Boolean) : RailLensEffect {
     frame: RailFrame,
   ): RenderEffect? {
     if (frame.lift <= 0.001f || layerSize.width <= 1f || layerSize.height <= 1f) return null
+    shader.setFloatUniform("origin", origin.x, origin.y)
     shader.setFloatUniform("layer", layerSize.width, layerSize.height, density)
     shader.setFloatUniform("lensGeom", centerX, centerY, baseWidth, baseHeight)
     shader.setFloatUniform("motion", frame.lift, frame.stretch, frame.light)
@@ -167,10 +171,9 @@ private class RefractiveLensEffect(dark: Boolean) : RailLensEffect {
   }
 }
 
-// Pass 1: Renders the seamless backdrop slice, the frosted Liquid Glass outer
-// capsule with meniscus rim refraction, dual-opposing Fresnel specular arcs,
-// and the calm resting selection pill (which fades away smoothly as the
-// refractive lens lifts above the icons in Pass 2).
+// Pass 1: Renders ONLY the frosted Liquid Glass outer capsule + premultiplied
+// transparent drop shadow (zero opaque background box outside the capsule so no
+// seam can ever appear against the full-screen canvas), plus the calm resting pill.
 private const val TRAY_CAPSULE_SHADER = """
 uniform shader wallpaper;
 uniform float2 origin;
@@ -220,13 +223,10 @@ half4 main(float2 xy) {
     float trayR = trayHalf.x;
     float d = sdRoundBox(q, trayHalf, trayR);
 
-    float3 backdrop = bg(p);
-
-    // Wide, soft floating ambient shadow outside the glass capsule.
-    float shadowD = sdRoundBox(q - float2(0.0, 3.5), trayHalf, trayR);
-    float dropShadow = (1.0 - smoothstep(-1.0, 16.0, shadowD)) * mix(0.11, 0.34, dark);
-    float3 outside = backdrop * (1.0 - dropShadow);
-    if (d > 1.2) return half4(outside, 1.0);
+    // Wide, soft premultiplied transparent ambient shadow outside the glass capsule.
+    float shadowD = sdRoundBox(q - float2(0.0, 3.2), trayHalf, trayR);
+    float dropAlpha = (1.0 - smoothstep(-1.0, 15.0, shadowD)) * mix(0.11, 0.34, dark);
+    if (d > 1.2) return half4(0.0, 0.0, 0.0, dropAlpha);
 
     float2 n = normalAt(q, trayHalf, trayR);
     float depth = max(-d, 0.0);
@@ -291,11 +291,12 @@ half4 main(float2 xy) {
     }
 
     float mask = 1.0 - smoothstep(-0.5, 0.5, d);
-    return half4(clamp(mix(outside, glass, mask), 0.0, 1.0), 1.0);
+    float outAlpha = mask + dropAlpha * (1.0 - mask);
+    return half4(clamp(glass, 0.0, 1.0) * mask, clamp(outAlpha, 0.0, 1.0));
 }
 """
 
-// Pass 1b: Matching detached circular Liquid Glass orb for Settings (iOS 26/27 split-orb grammar).
+// Pass 1b: Matching detached circular Liquid Glass orb for Settings (premultiplied transparent outside).
 private const val DETACHED_ORB_SHADER = """
 uniform shader wallpaper;
 uniform float2 origin;
@@ -331,11 +332,9 @@ half4 main(float2 xy) {
     float dist = length(q);
     float d = dist - r;
 
-    float3 backdrop = bg(p);
     float shadowD = length(q - float2(0.0, 3.0 + pressLift * 2.0)) - r;
-    float dropShadow = (1.0 - smoothstep(-1.0, 14.0 + pressLift * 4.0, shadowD)) * mix(0.11 + pressLift * 0.07, 0.34 + pressLift * 0.12, dark);
-    float3 outside = backdrop * (1.0 - dropShadow);
-    if (d > 1.2) return half4(outside, 1.0);
+    float dropAlpha = (1.0 - smoothstep(-1.0, 14.0 + pressLift * 4.0, shadowD)) * mix(0.11 + pressLift * 0.07, 0.34 + pressLift * 0.12, dark);
+    if (d > 1.2) return half4(0.0, 0.0, 0.0, dropAlpha);
 
     float2 n = dist > 0.001 ? q / dist : float2(0.0, -1.0);
     float depth = max(-d, 0.0);
@@ -358,16 +357,20 @@ half4 main(float2 xy) {
     glass = mix(glass, float3(1.0), clamp(rimLine * rimStrength + pressLift * 0.08, 0.0, 0.96));
 
     float mask = 1.0 - smoothstep(-0.5, 0.5, d);
-    return half4(clamp(mix(outside, glass, mask), 0.0, 1.0), 1.0);
+    float outAlpha = mask + dropAlpha * (1.0 - mask);
+    return half4(clamp(glass, 0.0, 1.0) * mask, clamp(outAlpha, 0.0, 1.0));
 }
 """
 
 // Pass 2 (API 33+ RenderEffect): Composite refractive Liquid Glass droplet lens
 // floating OVER the real rendered tray, icons, and Chinese labels.
-// Center stays crystal-clear with gentle convex magnification; curved meniscus rim
-// bends the real icons/text/edges via Snell SDF refraction with delicate RGB dispersion.
+// Outside the droplet, premultiplied alpha stays transparent (zero box seam);
+// inside the droplet, any transparent overhang over the bleed composites cleanly
+// against `wallpaper`, while real icons/text/edges bend around the meniscus rim.
 private const val LENS_OVER_CONTENT_SHADER = """
 uniform shader content;
+uniform shader wallpaper;
+uniform float2 origin;
 uniform float3 layer;    // (layerW, layerH, density)
 uniform float4 lensGeom; // (centerX_px, centerY_px, baseW_px, baseH_px)
 uniform float3 motion;   // (lift, stretch, tilt)
@@ -385,9 +388,17 @@ float sdRoundBox(float2 p, float2 halfSize, float radius) {
     return length(max(d, float2(0.0))) + min(max(d.x, d.y), 0.0) - radius;
 }
 
-float3 sampleContent(float2 pDp) {
+half4 rawContent(float2 pDp) {
     float2 px = clamp(pDp * layer.z, float2(0.5), layer.xy - float2(0.5));
-    return float3(content.eval(px).rgb);
+    return content.eval(px);
+}
+
+// Composite premultiplied layer content over the underlying wallpaper so the
+// overhanging glass lip smoothly refracts both the tray and the open canvas.
+float3 sampleComposite(float2 pDp) {
+    half4 c = rawContent(pDp);
+    float3 bg = float3(wallpaper.eval(origin + pDp * layer.z).rgb);
+    return clamp(float3(c.rgb) + bg * (1.0 - float(c.a)), 0.0, 1.0);
 }
 
 half4 main(float2 xy) {
@@ -414,39 +425,41 @@ half4 main(float2 xy) {
     float radius = min(halfSize.x, halfSize.y);
     float d = sdRoundBox(qw, halfSize, radius);
 
-    float3 base = sampleContent(p);
-    if (d > 18.0) return half4(base, 1.0);
+    half4 baseRaw = rawContent(p);
+    if (d > 18.0) return baseRaw;
 
-    // Elevated droplet drop shadow cast smoothly onto the tray and icons underneath.
+    // Elevated droplet drop shadow (premultiplied alpha so transparent outside never seams).
     float shadowD = sdRoundBox(qw - float2(tilt * lift * 1.5, 4.0 * lift), halfSize, radius);
-    float drop = (1.0 - smoothstep(-1.5, 16.0, shadowD)) * lift * mix(0.18, 0.38, dark);
-    float3 shadowedBase = base * (1.0 - drop);
+    float drop = (1.0 - smoothstep(-1.5, 16.0, shadowD)) * lift * mix(0.16, 0.36, dark);
+    half4 shadowedRaw = half4(
+        float3(baseRaw.rgb) * (1.0 - drop),
+        clamp(float(baseRaw.a) + drop * (1.0 - float(baseRaw.a)), 0.0, 1.0)
+    );
 
     float mask = 1.0 - smoothstep(-0.55, 0.55, d);
-    if (mask <= 0.001) return half4(shadowedBase, 1.0);
+    if (mask <= 0.001) return shadowedRaw;
 
     float2 n = normalAt(qw, halfSize, radius);
     float depth = max(-d, 0.0);
 
-    // Physical curved meniscus rim (0..15dp) + crystal-clear convex center.
-    float rimWidth = 15.0;
+    // Tight curved meniscus rim (0..11.5dp) + crystal-clear convex center.
+    float rimWidth = 11.5;
     float u = 1.0 - clamp(depth / rimWidth, 0.0, 1.0);
-    // Steep dome derivative near outer lip, zero distortion in the center.
-    float rimBend = (17.5 * u * u * u + 3.2 * u) * lift;
-    float2 convexMag = q * (0.072 * lift);
+    float rimBend = (13.5 * u * u * u + 2.0 * u) * lift;
+    float2 convexMag = q * (0.068 * lift);
     float2 refracted = p - convexMag - n * rimBend;
 
-    float3 glass = sampleContent(refracted);
-    // Authentic chromatic dispersion along the thick glass lip over real icons & tray edges.
-    if (u > 0.03) {
-        float2 disp = n * (1.65 * u * u * lift);
-        glass.r = sampleContent(refracted - disp).r;
-        glass.b = sampleContent(refracted + disp).b;
+    float3 glass = sampleComposite(refracted);
+    // Crisp, subtle chromatic dispersion along the thick glass lip over real icons & edges.
+    if (u > 0.04) {
+        float2 disp = n * (1.25 * u * u * lift);
+        glass.r = sampleComposite(refracted - disp).r;
+        glass.b = sampleComposite(refracted + disp).b;
     }
 
     // Optical vibrancy boost inside the liquid crystal bubble.
     float luma = dot(glass, float3(0.299, 0.587, 0.114));
-    glass = clamp(mix(float3(luma), glass, 1.0 + 0.18 * lift), 0.0, 1.0);
+    glass = clamp(mix(float3(luma), glass, 1.0 + 0.16 * lift), 0.0, 1.0);
 
     // Dynamic lighting angle following finger X tilt and swipe velocity.
     float2 lightDir = normalize(float2(-0.56 + tilt * 0.85, -0.83 + flow * 0.42));
@@ -454,24 +467,28 @@ half4 main(float2 xy) {
     float backArc = pow(max(dot(n, -lightDir), 0.0), 3.6);
     float glint = pow(abs(dot(n, lightDir)), 5.0);
 
-    // Delicate inner glass wall thickness band (subtle in Light mode so it stays clean).
-    float wallSeam = 1.0 - smoothstep(0.0, 2.2, abs(depth - 2.4));
-    glass *= 1.0 - wallSeam * lift * mix(0.08, 0.18, dark);
+    // Delicate inner glass wall thickness band (clean in Light mode, luminous depth in Dark).
+    float wallSeam = 1.0 - smoothstep(0.0, 2.0, abs(depth - 2.2));
+    glass *= 1.0 - wallSeam * lift * mix(0.065, 0.16, dark);
 
     // Focused internal caustic ring + crystal cool sheen along curved bezel.
-    float caustic = (1.0 - smoothstep(0.0, 5.2, abs(depth - 5.0))) * (0.35 * backArc + 0.65 * glint);
-    glass = mix(glass, float3(0.86, 0.96, 1.0), lift * (u * u * mix(0.08, 0.14, dark) + caustic * mix(0.26, 0.42, dark)));
+    float caustic = (1.0 - smoothstep(0.0, 4.8, abs(depth - 4.6))) * (0.35 * backArc + 0.65 * glint);
+    glass = mix(glass, float3(0.86, 0.96, 1.0), lift * (u * u * mix(0.07, 0.13, dark) + caustic * mix(0.24, 0.40, dark)));
 
     // Crisp dual-opposing Fresnel specular highlight on the glass rim.
-    float rim = 1.0 - smoothstep(0.10, 1.45, abs(depth - 0.95));
+    float rim = 1.0 - smoothstep(0.10, 1.40, abs(depth - 0.90));
     float rimAlpha = lift * rim * (mix(0.32, 0.24, dark) + frontArc * 0.68 + backArc * 0.42);
     glass = mix(glass, float3(1.0), clamp(rimAlpha, 0.0, 0.98));
 
     // Gentle crystal illumination lift inside the droplet.
-    glass += mix(float3(0.025, 0.030, 0.036), float3(0.045, 0.052, 0.065), dark) * lift;
+    glass += mix(float3(0.022, 0.028, 0.034), float3(0.042, 0.050, 0.062), dark) * lift;
 
     // Seamless blend into the lifted droplet as lift rises from 0 to 1.
-    float3 material = mix(base, glass, smoothstep(0.0, 0.45, lift));
-    return half4(clamp(mix(shadowedBase, material, mask), 0.0, 1.0), 1.0);
+    float3 baseComp = sampleComposite(p);
+    float3 material = clamp(mix(baseComp, glass, smoothstep(0.0, 0.45, lift)), 0.0, 1.0);
+    // Composite opaque droplet pixel over premultiplied shadowed outer edge.
+    float3 outRgb = material * mask + float3(shadowedRaw.rgb) * (1.0 - mask);
+    float outAlpha = mask + float(shadowedRaw.a) * (1.0 - mask);
+    return half4(clamp(outRgb, 0.0, 1.0), clamp(outAlpha, 0.0, 1.0));
 }
 """

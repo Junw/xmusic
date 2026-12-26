@@ -133,7 +133,7 @@ internal fun CarRail(
   val currentSelect by rememberUpdatedState(onTab)
   val currentTab by rememberUpdatedState(tab)
   val trayGlass = remember(backdrop, reduced) { if (reduced) null else createRailTrayGlass(backdrop) }
-  val lensEffect = remember(backdrop.dark, simple) { if (simple) null else createRailLensEffect(backdrop.dark) }
+  val lensEffect = remember(backdrop, simple) { if (simple) null else createRailLensEffect(backdrop) }
   val screenDensity = LocalDensity.current
   val bleed = 22.dp
   val bleedPx = with(screenDensity) { bleed.toPx() }
@@ -179,6 +179,7 @@ internal fun CarRail(
                 val centerY = bleedPx + insetPx + (frame.position + .5f) * pitchPx
                 renderEffect = lensEffect.create(
                   layerSize = size,
+                  origin = capsuleOrigin,
                   density = screenDensity.density,
                   centerX = size.width * 0.5f,
                   centerY = centerY,
