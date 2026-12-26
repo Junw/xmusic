@@ -53,6 +53,13 @@ class AppUpdateRepository(
 ) {
   private val appContext = context.applicationContext
   companion object {
+    /**
+     * Temporarily disables upstream (`startips/Xmusic`) APK update checks and downloads so
+     * independent fork builds are never overwritten by upstream releases.
+     */
+    internal const val UPSTREAM_UPDATE_DISABLED = true
+    private const val UPSTREAM_UPDATE_DISABLED_NOTE =
+      "已临时关闭上游自动更新，防止独立开发版本被原仓库安装包覆盖。"
     private const val RAW_GITHUB_VERSION_JSON =
       "https://raw.githubusercontent.com/startips/Xmusic/master/publish/version.json"
     private const val JSDELIVR_VERSION_JSON =
@@ -188,6 +195,19 @@ class AppUpdateRepository(
   private var lastCheckSucceeded: Boolean = false
 
   fun startCheckForUpdates(channel: String) {
+    if (UPSTREAM_UPDATE_DISABLED) {
+      _state.update {
+        it.copy(
+          hasUpdate = false,
+          isChecking = false,
+          isDownloading = false,
+          downloadUrl = null,
+          errorMessage = null,
+          releaseNotes = UPSTREAM_UPDATE_DISABLED_NOTE,
+        )
+      }
+      return
+    }
     val normalizedChannel = if (channel == "dev") "dev" else "stable"
     synchronized(checkLock) {
       val prev = checkJob
@@ -212,6 +232,21 @@ class AppUpdateRepository(
     failureCooldownMs: Long = FAILURE_RETRY_COOLDOWN_MS,
     silent: Boolean = true,
   ): Boolean {
+    if (UPSTREAM_UPDATE_DISABLED) {
+      if (!silent) {
+        _state.update {
+          it.copy(
+            hasUpdate = false,
+            isChecking = false,
+            isDownloading = false,
+            downloadUrl = null,
+            errorMessage = null,
+            releaseNotes = UPSTREAM_UPDATE_DISABLED_NOTE,
+          )
+        }
+      }
+      return false
+    }
     val normalizedChannel = if (channel == "dev") "dev" else "stable"
     synchronized(checkLock) {
       val nowMs = System.currentTimeMillis()
@@ -244,6 +279,7 @@ class AppUpdateRepository(
   }
 
   fun startDownloadAndInstall() {
+    if (UPSTREAM_UPDATE_DISABLED) return
     if (_state.value.isDownloading || downloadJob?.isActive == true) return
     downloadJob = scope.launch {
       downloadAndInstallUpdate()
@@ -251,6 +287,21 @@ class AppUpdateRepository(
   }
 
   suspend fun checkForUpdates(channel: String, silent: Boolean = false, requestSeq: Long? = null) {
+    if (UPSTREAM_UPDATE_DISABLED) {
+      if (!silent) {
+        _state.update {
+          it.copy(
+            hasUpdate = false,
+            isChecking = false,
+            isDownloading = false,
+            downloadUrl = null,
+            errorMessage = null,
+            releaseNotes = UPSTREAM_UPDATE_DISABLED_NOTE,
+          )
+        }
+      }
+      return
+    }
     val normalizedChannel = if (channel == "dev") "dev" else "stable"
     val seq = requestSeq ?: synchronized(checkLock) {
       val next = ++checkSeq

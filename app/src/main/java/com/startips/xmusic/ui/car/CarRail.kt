@@ -140,15 +140,15 @@ internal fun CarRail(
   DisposableEffect(controller) { onDispose { controller.stop() } }
   LaunchedEffect(tab, controller) { controller.release(tab.ordinal) }
 
-  // Apple iOS 26/27 split glass grammar: a balanced 3-tab Liquid Glass capsule
-  // paired with a detached circular Liquid Glass orb for Settings below.
-  BoxWithConstraints(Modifier.fillMaxHeight().width(106.dp), contentAlignment = Alignment.Center) {
+  // Apple iOS 26/27 split glass grammar: a sleek 3-tab Liquid Glass capsule
+  // paired with a smaller detached circular Liquid Glass orb for Settings below.
+  BoxWithConstraints(Modifier.fillMaxHeight().width(82.dp), contentAlignment = Alignment.Center) {
     val compactRail = maxHeight < 470.dp
-    val orbSize = if (compactRail) 70.dp else 84.dp
-    val orbGap = if (compactRail) 14.dp else 20.dp
-    val inset = 7.dp
-    val maxTabsHeight = (maxHeight - orbSize - orbGap - inset * 2).coerceAtLeast(220.dp)
-    val pitch = (maxTabsHeight / CarTab.entries.size).coerceIn(74.dp, 118.dp)
+    val orbSize = if (compactRail) 58.dp else 68.dp
+    val orbGap = if (compactRail) 12.dp else 16.dp
+    val inset = 6.dp
+    val maxTabsHeight = (maxHeight - orbSize - orbGap - inset * 2).coerceAtLeast(192.dp)
+    val pitch = (maxTabsHeight / CarTab.entries.size).coerceIn(64.dp, 92.dp)
     val capsuleHeight = pitch * CarTab.entries.size + inset * 2
 
     Column(
@@ -160,7 +160,7 @@ internal fun CarRail(
       var capsuleOrigin by remember { mutableStateOf(Offset.Zero) }
       Box(
         modifier = Modifier
-          .width(106.dp)
+          .width(82.dp)
           .height(capsuleHeight)
           .overflowBleed(bleed),
       ) {
@@ -174,8 +174,8 @@ internal fun CarRail(
               if (lensEffect != null && frame.lift > 0.001f) {
                 val insetPx = inset.toPx()
                 val pitchPx = pitch.toPx()
-                val pillH = (pitchPx - 4.dp.toPx()).coerceAtLeast(64.dp.toPx())
-                val pillW = (size.width - bleedPx * 2f) - 13.dp.toPx()
+                val pillH = (pitchPx - 6.dp.toPx()).coerceAtLeast(56.dp.toPx())
+                val pillW = (size.width - bleedPx * 2f) - 12.dp.toPx()
                 val centerY = bleedPx + insetPx + (frame.position + .5f) * pitchPx
                 renderEffect = lensEffect.create(
                   layerSize = size,
@@ -196,7 +196,7 @@ internal fun CarRail(
             val frame = controller.frame
             val insetPx = inset.toPx()
             val pitchPx = pitch.toPx()
-            val pillH = (pitchPx - 4.dp.toPx()).coerceAtLeast(64.dp.toPx())
+            val pillH = (pitchPx - 6.dp.toPx()).coerceAtLeast(56.dp.toPx())
             val y = bleedPx + insetPx + (frame.position + .5f) * pitchPx
             if (trayGlass != null) {
               trayGlass.drawCapsule(this, capsuleOrigin, bleedPx, y, pillH, frame)
@@ -288,13 +288,13 @@ internal fun CarRail(
                     }
                   },
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
               ) {
-                Icon(icon, null, Modifier.size(32.dp), tint = tint)
+                Icon(icon, null, Modifier.size(26.dp), tint = tint)
                 Text(
                   stringResource(item.label),
                   color = tint,
-                  fontSize = 14.sp,
+                  fontSize = 13.sp,
                   fontWeight = FontWeight.Medium,
                   maxLines = 1,
                 )
@@ -350,11 +350,11 @@ internal fun CarRail(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
           ) {
-            Icon(Icons.Rounded.Settings, null, Modifier.size(if (compactRail) 26.dp else 28.dp), tint = ink)
+            Icon(Icons.Rounded.Settings, null, Modifier.size(if (compactRail) 21.dp else 23.dp), tint = ink)
             Text(
               stringResource(R.string.car_shell_settings),
               color = ink,
-              fontSize = 13.sp,
+              fontSize = 12.sp,
               fontWeight = FontWeight.Medium,
               maxLines = 1,
             )
@@ -386,8 +386,8 @@ private fun DrawScope.drawCapsuleFallback(
   drawRoundRect(white.copy(if (dark) .34f else .85f), trayTopLeft, traySize, radius, style = Stroke(1.2.dp.toPx()))
 
   val z = frame.lift
-  val pillW = (traySize.width - 13.dp.toPx()) + (19f * z).dp.toPx()
-  val pillH = pillHeight + (17f * z + 26f * abs(frame.stretch)).dp.toPx()
+  val pillW = (traySize.width - 12.dp.toPx()) + (15f * z).dp.toPx()
+  val pillH = pillHeight + (13f * z + 22f * abs(frame.stretch)).dp.toPx()
   val pos = Offset((size.width - pillW) / 2f, center - pillH / 2f)
   val bounds = Size(pillW, pillH)
   val round = CornerRadius(minOf(pillW, pillH) / 2f)

@@ -89,6 +89,7 @@ class UserApiRepository(
 ) {
   companion object {
     const val KEY_USER_API_LIST = "@user_api__"
+    const val DEFAULT_SCRIPT_URL = "https://m-api.ceseet.me/script"
     internal const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
     internal const val URL_CACHE_TTL_MS = 10L * 60L * 1000L
 
@@ -177,6 +178,29 @@ class UserApiRepository(
         }
       } finally {
         hydratedDeferred.complete(Unit)
+      }
+      if (activeApiId.isBlank() && synchronized(apisLock) { _apis.value.isEmpty() }) {
+        scope.launch(Dispatchers.IO) {
+          runCatching { importFromUrl(DEFAULT_SCRIPT_URL) }
+            .onSuccess { info ->
+              appLogRepository?.log(
+                LogLevel.INFO,
+                LogCategory.USER_API,
+                info.name,
+                "Auto-imported default source from $DEFAULT_SCRIPT_URL",
+                alwaysRecord = true,
+              )
+            }
+            .onFailure { err ->
+              appLogRepository?.log(
+                LogLevel.WARN,
+                LogCategory.USER_API,
+                "DefaultSource",
+                "Failed to auto-import default source ($DEFAULT_SCRIPT_URL): ${err.message}",
+                alwaysRecord = true,
+              )
+            }
+        }
       }
     }
   }

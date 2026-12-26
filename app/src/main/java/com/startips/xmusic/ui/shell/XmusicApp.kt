@@ -300,6 +300,7 @@ fun XmusicApp() {
 
   val latestUpdateChannel by rememberUpdatedState(settings.updateChannel)
   LaunchedEffect(settings.updateChannel) {
+    if (com.startips.xmusic.data.update.AppUpdateRepository.UPSTREAM_UPDATE_DISABLED) return@LaunchedEffect
     // Delay slightly after cold launch so UI first-frame & playback restore finish first,
     // and coalesce with SettingsRepository's async hydration if updateChannel updates quickly.
     delay(2_500L)
@@ -310,6 +311,9 @@ fun XmusicApp() {
   }
   val appLifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(appLifecycleOwner) {
+    if (com.startips.xmusic.data.update.AppUpdateRepository.UPSTREAM_UPDATE_DISABLED) {
+      return@DisposableEffect onDispose {}
+    }
     var firstStartHandled = false
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_START) {

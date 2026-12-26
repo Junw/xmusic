@@ -232,11 +232,11 @@ half4 main(float2 xy) {
     float depth = max(-d, 0.0);
 
     // Spherical meniscus bevel refraction around the perimeter of the outer glass dock.
-    float rimW = 13.0;
+    float rimW = 10.5;
     float u = 1.0 - clamp(depth / rimW, 0.0, 1.0);
     float slope = u * u * (1.0 + 0.45 * u);
-    float2 refractedP = p - n * (15.0 * slope);
-    float3 glass = frostedBg(refractedP, 10.0);
+    float2 refractedP = p - n * (12.0 * slope);
+    float3 glass = frostedBg(refractedP, 9.0);
 
     // Clean material body: airy crystal in Light mode, smoky sapphire-crystal in Dark mode.
     float topGrad = clamp(1.0 - (p.y - bleed) / max(traySize.y, 1.0), 0.0, 1.0);
@@ -262,7 +262,7 @@ half4 main(float2 xy) {
     // Calm resting selection pill (clean & translucent; smoothly hands off to Pass 2 lens on touch).
     float restAlpha = 1.0 - smoothstep(0.05, 0.45, pill.z);
     if (restAlpha > 0.001) {
-        float2 pillHalf = float2(trayHalf.x - 6.5, pill.y / (2.0 * dens));
+        float2 pillHalf = float2(trayHalf.x - 6.0, pill.y / (2.0 * dens));
         float2 pq = p - float2(trayCenter.x, pill.x / dens);
         float pillR = min(pillHalf.x, pillHalf.y);
         float pd = sdRoundBox(pq, pillHalf, pillR);
@@ -409,10 +409,10 @@ half4 main(float2 xy) {
     float tilt = motion.z;
     float speed = abs(flow);
 
-    float2 center = float2(lensGeom.x / dens + tilt * lift * 3.0, lensGeom.y / dens);
+    float2 center = float2(lensGeom.x / dens + tilt * lift * 2.4, lensGeom.y / dens);
     float2 halfSize = float2(
-        lensGeom.z / (2.0 * dens) + lift * 9.5 - speed * 3.5,
-        lensGeom.w / (2.0 * dens) + lift * 8.5 + speed * 14.0
+        lensGeom.z / (2.0 * dens) + lift * 7.5 - speed * 2.8,
+        lensGeom.w / (2.0 * dens) + lift * 6.5 + speed * 11.0
     );
 
     float2 q = p - center;
@@ -442,17 +442,17 @@ half4 main(float2 xy) {
     float2 n = normalAt(qw, halfSize, radius);
     float depth = max(-d, 0.0);
 
-    // Tight curved meniscus rim (0..11.5dp) + crystal-clear convex center.
-    float rimWidth = 11.5;
+    // Tight curved meniscus rim (0..9.5dp) + crystal-clear convex center.
+    float rimWidth = 9.5;
     float u = 1.0 - clamp(depth / rimWidth, 0.0, 1.0);
-    float rimBend = (13.5 * u * u * u + 2.0 * u) * lift;
-    float2 convexMag = q * (0.068 * lift);
+    float rimBend = (11.0 * u * u * u + 1.8 * u) * lift;
+    float2 convexMag = q * (0.064 * lift);
     float2 refracted = p - convexMag - n * rimBend;
 
     float3 glass = sampleComposite(refracted);
     // Crisp, subtle chromatic dispersion along the thick glass lip over real icons & edges.
     if (u > 0.04) {
-        float2 disp = n * (1.25 * u * u * lift);
+        float2 disp = n * (1.10 * u * u * lift);
         glass.r = sampleComposite(refracted - disp).r;
         glass.b = sampleComposite(refracted + disp).b;
     }
