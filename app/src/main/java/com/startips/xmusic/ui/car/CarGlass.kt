@@ -1,9 +1,6 @@
 package com.startips.xmusic.ui.car
 
-import android.graphics.ComposeShader
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
@@ -22,9 +19,9 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 
-// Smooth ambient fields shared by the full-screen canvas and the glass rail
-// shaders so the rail blends seamlessly without allocating screen bitmaps.
-internal class CarBackdrop(private val width: Int, private val height: Int, val dark: Boolean, accent: Color) {
+// Smooth ambient fields shared by the full-screen canvas and pure-analytic AGSL
+// rail shaders (zero nested ComposeShader / zero 9-tap blur overhead).
+internal class CarBackdrop(val width: Int, val height: Int, val dark: Boolean, val accent: Color) {
   private val base = if (dark) Color(0xFF090D14) else Color(0xFFE7EFF8)
   private fun glow(color: Color, x: Float, y: Float, radius: Float) = RadialGradient(
     width * x, height * y, (width * radius).coerceAtLeast(1f),
@@ -40,12 +37,6 @@ internal class CarBackdrop(private val width: Int, private val height: Int, val 
   fun paint(scope: DrawScope) = with(scope) {
     drawRect(base)
     brushes.forEach { drawRect(it) }
-  }
-
-  fun sampler(): Shader {
-    var result: Shader = LinearGradient(0f, 0f, 0f, 1f, base.toArgb(), base.toArgb(), Shader.TileMode.CLAMP)
-    for (field in fields) result = ComposeShader(result, field, PorterDuff.Mode.SRC_OVER)
-    return result
   }
 }
 
@@ -101,17 +92,18 @@ internal fun createRailLensEffect(backdrop: CarBackdrop): RailLensEffect? {
 }
 
 @RequiresApi(33)
+private fun RuntimeShader.bindBackdrop(backdrop: CarBackdrop) {
+  setFloatUniform("screen", backdrop.width.coerceAtLeast(1).toFloat(), backdrop.height.coerceAtLeast(1).toFloat())
+  setFloatUniform("accentRgb", backdrop.accent.red, backdrop.accent.green, backdrop.accent.blue)
+  setFloatUniform("dark", if (backdrop.dark) 1f else 0f)
+}
+
+@RequiresApi(33)
 private class RefractiveTrayGlass(backdrop: CarBackdrop) : RailTrayGlass {
-  private val capsuleShader = RuntimeShader(TRAY_CAPSULE_SHADER).apply {
-    setInputShader("wallpaper", backdrop.sampler())
-    setFloatUniform("dark", if (backdrop.dark) 1f else 0f)
-  }
+  private val capsuleShader = RuntimeShader(TRAY_CAPSULE_SHADER).apply { bindBackdrop(backdrop) }
   private val capsulePaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.shader = capsuleShader }
 
-  private val orbShader = RuntimeShader(DETACHED_ORB_SHADER).apply {
-    setInputShader("wallpaper", backdrop.sampler())
-    setFloatUniform("dark", if (backdrop.dark) 1f else 0f)
-  }
+  private val orbShader = RuntimeShader(DETACHED_ORB_SHADER).apply { bindBackdrop(backdrop) }
   private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.shader = orbShader }
 
   override fun drawCapsule(
@@ -147,10 +139,7 @@ private class RefractiveTrayGlass(backdrop: CarBackdrop) : RailTrayGlass {
 
 @RequiresApi(33)
 private class RefractiveLensEffect(backdrop: CarBackdrop) : RailLensEffect {
-  private val shader = RuntimeShader(LENS_OVER_CONTENT_SHADER).apply {
-    setInputShader("wallpaper", backdrop.sampler())
-    setFloatUniform("dark", if (backdrop.dark) 1f else 0f)
-  }
+  private val shader = RuntimeShader(LENS_OVER_CONTENT_SHADER).apply { bindBackdrop(backdrop) }
 
   override fun create(
     layerSize: Size,
@@ -171,15 +160,43 @@ private class RefractiveLensEffect(backdrop: CarBackdrop) : RailLensEffect {
   }
 }
 
+// Shared analytic 3-orb backdrop evaluator: matches CarBackdrop.paint exactly
+// with pure ALU math (zero ComposeShader dispatch / zero redundant multi-tap blur).
+private const val BACKDROP_EVAL_AGSL = """
+uniform float2 screen;
+uniform float3 accentRgb;
+uniform float dark;
+
+float3 evalBackdrop(float2 px) {
+    float3 c = dark > 0.5 ? float3(0.0353, 0.0510, 0.0784) : float3(0.9059, 0.9373, 0.9725);
+    float w = max(screen.x, 1.0);
+    float h = max(screen.y, 1.0);
+
+    float t0 = clamp(1.0 - length(px - float2(w * 0.29, h * 0.25)) / max(w * 0.30, 1.0), 0.0, 1.0);
+    c = mix(c, accentRgb, (dark > 0.5 ? 0.46 : 0.24) * t0);
+
+    float t1 = clamp(1.0 - length(px - float2(w * 0.48, h * 0.78)) / max(w * 0.45, 1.0), 0.0, 1.0);
+    c = mix(c, float3(0.2118, 0.4824, 0.7765), (dark > 0.5 ? 0.36 : 0.20) * t1);
+
+    float t2 = clamp(1.0 - length(px - float2(w * 0.04, h * 0.68)) / max(w * 0.32, 1.0), 0.0, 1.0);
+    c = mix(c, float3(0.1294, 0.5569, 0.6078), (dark > 0.5 ? 0.42 : 0.19) * t2);
+    return c;
+}
+
+float3 vibrantBackdrop(float2 px) {
+    float3 c = evalBackdrop(px);
+    float luma = dot(c, float3(0.299, 0.587, 0.114));
+    return clamp(mix(float3(luma), c, mix(1.24, 1.32, dark)), 0.0, 1.0);
+}
+"""
+
 // Pass 1: Renders ONLY the frosted Liquid Glass outer capsule + premultiplied
-// transparent drop shadow (zero opaque background box outside the capsule so no
-// seam can ever appear against the full-screen canvas), plus the calm resting pill.
-private const val TRAY_CAPSULE_SHADER = """
-uniform shader wallpaper;
+// transparent drop shadow (zero opaque background box outside the capsule),
+// plus the calm resting pill.
+private const val TRAY_CAPSULE_SHADER = BACKDROP_EVAL_AGSL + """
 uniform float2 origin;
 uniform float4 bounds; // (layerW, layerH, density, bleedPx)
 uniform float4 pill;   // (centerY_px, height_px, lift, tilt)
-uniform float dark;
 
 float2 normalAt(float2 p, float2 halfSize, float radius) {
     float2 d = abs(p) - halfSize + radius;
@@ -191,23 +208,6 @@ float2 normalAt(float2 p, float2 halfSize, float radius) {
 float sdRoundBox(float2 p, float2 halfSize, float radius) {
     float2 d = abs(p) - halfSize + radius;
     return length(max(d, float2(0.0))) + min(max(d.x, d.y), 0.0) - radius;
-}
-
-float3 bg(float2 pDp) {
-    return float3(wallpaper.eval(origin + pDp * bounds.z).rgb);
-}
-
-// 9-tap soft optical diffusion + Apple vibrancy boost.
-float3 frostedBg(float2 pDp, float blurDp) {
-    float3 c = bg(pDp) * 0.28;
-    float r1 = blurDp;
-    float r2 = blurDp * 0.707;
-    c += (bg(pDp + float2(r1, 0.0)) + bg(pDp - float2(r1, 0.0)) +
-          bg(pDp + float2(0.0, r1)) + bg(pDp - float2(0.0, r1))) * 0.11;
-    c += (bg(pDp + float2(r2, r2)) + bg(pDp + float2(-r2, r2)) +
-          bg(pDp + float2(r2, -r2)) + bg(pDp + float2(-r2, -r2))) * 0.07;
-    float luma = dot(c, float3(0.299, 0.587, 0.114));
-    return clamp(mix(float3(luma), c, mix(1.24, 1.32, dark)), 0.0, 1.0);
 }
 
 half4 main(float2 xy) {
@@ -236,7 +236,7 @@ half4 main(float2 xy) {
     float u = 1.0 - clamp(depth / rimW, 0.0, 1.0);
     float slope = u * u * (1.0 + 0.45 * u);
     float2 refractedP = p - n * (12.0 * slope);
-    float3 glass = frostedBg(refractedP, 9.0);
+    float3 glass = vibrantBackdrop(origin + refractedP * dens);
 
     // Clean material body: airy crystal in Light mode, smoky sapphire-crystal in Dark mode.
     float topGrad = clamp(1.0 - (p.y - bleed) / max(traySize.y, 1.0), 0.0, 1.0);
@@ -278,7 +278,6 @@ half4 main(float2 xy) {
                 restMat = mix(glass, float3(0.92, 0.96, 1.0), 0.14);
                 restMat = mix(restMat, float3(1.0), pRim * (0.10 + 0.34 * pTop + 0.16 * pBot));
             } else {
-                // Clean luminous mist-white capsule (no muddy dark gray tint).
                 restMat = mix(glass, float3(0.96, 0.98, 1.0), 0.58);
                 restMat *= 1.0 - 0.025 * smoothstep(0.0, 6.0, pDepth);
                 restMat = mix(restMat, float3(1.0), pRim * (0.42 + 0.50 * pTop + 0.24 * pBot));
@@ -297,28 +296,10 @@ half4 main(float2 xy) {
 """
 
 // Pass 1b: Matching detached circular Liquid Glass orb for Settings (premultiplied transparent outside).
-private const val DETACHED_ORB_SHADER = """
-uniform shader wallpaper;
+private const val DETACHED_ORB_SHADER = BACKDROP_EVAL_AGSL + """
 uniform float2 origin;
 uniform float4 bounds; // (layerW, layerH, density, bleedPx)
 uniform float pressLift;
-uniform float dark;
-
-float3 bg(float2 pDp) {
-    return float3(wallpaper.eval(origin + pDp * bounds.z).rgb);
-}
-
-float3 frostedBg(float2 pDp, float blurDp) {
-    float3 c = bg(pDp) * 0.28;
-    float r1 = blurDp;
-    float r2 = blurDp * 0.707;
-    c += (bg(pDp + float2(r1, 0.0)) + bg(pDp - float2(r1, 0.0)) +
-          bg(pDp + float2(0.0, r1)) + bg(pDp - float2(0.0, r1))) * 0.11;
-    c += (bg(pDp + float2(r2, r2)) + bg(pDp + float2(-r2, r2)) +
-          bg(pDp + float2(r2, -r2)) + bg(pDp + float2(-r2, -r2))) * 0.07;
-    float luma = dot(c, float3(0.299, 0.587, 0.114));
-    return clamp(mix(float3(luma), c, mix(1.24, 1.32, dark)), 0.0, 1.0);
-}
 
 half4 main(float2 xy) {
     float dens = bounds.z;
@@ -327,20 +308,21 @@ half4 main(float2 xy) {
     float2 p = xy / dens;
     float2 center = layerDp * 0.5;
     float baseR = (min(layerDp.x, layerDp.y) - bleed * 2.0) * 0.5;
-    float r = baseR + pressLift * 4.0;
+    float r = baseR + pressLift * 3.5;
     float2 q = p - center;
     float dist = length(q);
     float d = dist - r;
 
-    float shadowD = length(q - float2(0.0, 3.0 + pressLift * 2.0)) - r;
-    float dropAlpha = (1.0 - smoothstep(-1.0, 14.0 + pressLift * 4.0, shadowD)) * mix(0.11 + pressLift * 0.07, 0.34 + pressLift * 0.12, dark);
+    float shadowD = length(q - float2(0.0, 2.8 + pressLift * 1.8)) - r;
+    float dropAlpha = (1.0 - smoothstep(-1.0, 13.0 + pressLift * 3.5, shadowD)) * mix(0.11 + pressLift * 0.07, 0.34 + pressLift * 0.12, dark);
     if (d > 1.2) return half4(0.0, 0.0, 0.0, dropAlpha);
 
     float2 n = dist > 0.001 ? q / dist : float2(0.0, -1.0);
     float depth = max(-d, 0.0);
-    float u = 1.0 - clamp(depth / 12.0, 0.0, 1.0);
+    float u = 1.0 - clamp(depth / 10.5, 0.0, 1.0);
     float slope = u * u * (1.0 + 0.45 * u);
-    float3 glass = frostedBg(p - n * ((14.0 + pressLift * 8.0) * slope), 9.0 - pressLift * 3.0);
+    float2 refractedP = p - n * ((12.0 + pressLift * 7.0) * slope);
+    float3 glass = vibrantBackdrop(origin + refractedP * dens);
 
     if (dark > 0.5) {
         glass = mix(glass, float3(0.88, 0.94, 1.0), 0.095 + pressLift * 0.05);
@@ -364,17 +346,12 @@ half4 main(float2 xy) {
 
 // Pass 2 (API 33+ RenderEffect): Composite refractive Liquid Glass droplet lens
 // floating OVER the real rendered tray, icons, and Chinese labels.
-// Outside the droplet, premultiplied alpha stays transparent (zero box seam);
-// inside the droplet, any transparent overhang over the bleed composites cleanly
-// against `wallpaper`, while real icons/text/edges bend around the meniscus rim.
-private const val LENS_OVER_CONTENT_SHADER = """
+private const val LENS_OVER_CONTENT_SHADER = BACKDROP_EVAL_AGSL + """
 uniform shader content;
-uniform shader wallpaper;
 uniform float2 origin;
 uniform float3 layer;    // (layerW, layerH, density)
 uniform float4 lensGeom; // (centerX_px, centerY_px, baseW_px, baseH_px)
 uniform float3 motion;   // (lift, stretch, tilt)
-uniform float dark;
 
 float2 normalAt(float2 p, float2 halfSize, float radius) {
     float2 d = abs(p) - halfSize + radius;
@@ -393,12 +370,12 @@ half4 rawContent(float2 pDp) {
     return content.eval(px);
 }
 
-// Composite premultiplied layer content over the underlying wallpaper so the
-// overhanging glass lip smoothly refracts both the tray and the open canvas.
 float3 sampleComposite(float2 pDp) {
     half4 c = rawContent(pDp);
-    float3 bg = float3(wallpaper.eval(origin + pDp * layer.z).rgb);
-    return clamp(float3(c.rgb) + bg * (1.0 - float(c.a)), 0.0, 1.0);
+    float a = float(c.a);
+    if (a > 0.995) return clamp(float3(c.rgb), 0.0, 1.0);
+    float3 bg = evalBackdrop(origin + pDp * layer.z);
+    return clamp(float3(c.rgb) + bg * (1.0 - a), 0.0, 1.0);
 }
 
 half4 main(float2 xy) {
@@ -416,7 +393,6 @@ half4 main(float2 xy) {
     );
 
     float2 q = p - center;
-    // Hydrodynamic droplet morph: leading edge swells while trailing wall narrows.
     float along = clamp(q.y / max(halfSize.y, 1.0), -1.0, 1.0);
     float2 qw = float2(
         q.x * (1.0 - 0.105 * flow * along + 0.095 * speed * (1.0 - along * along)),
@@ -426,11 +402,10 @@ half4 main(float2 xy) {
     float d = sdRoundBox(qw, halfSize, radius);
 
     half4 baseRaw = rawContent(p);
-    if (d > 18.0) return baseRaw;
+    if (d > 16.0) return baseRaw;
 
-    // Elevated droplet drop shadow (premultiplied alpha so transparent outside never seams).
-    float shadowD = sdRoundBox(qw - float2(tilt * lift * 1.5, 4.0 * lift), halfSize, radius);
-    float drop = (1.0 - smoothstep(-1.5, 16.0, shadowD)) * lift * mix(0.16, 0.36, dark);
+    float shadowD = sdRoundBox(qw - float2(tilt * lift * 1.5, 3.8 * lift), halfSize, radius);
+    float drop = (1.0 - smoothstep(-1.5, 14.5, shadowD)) * lift * mix(0.16, 0.36, dark);
     half4 shadowedRaw = half4(
         float3(baseRaw.rgb) * (1.0 - drop),
         clamp(float(baseRaw.a) + drop * (1.0 - float(baseRaw.a)), 0.0, 1.0)
@@ -442,7 +417,6 @@ half4 main(float2 xy) {
     float2 n = normalAt(qw, halfSize, radius);
     float depth = max(-d, 0.0);
 
-    // Tight curved meniscus rim (0..9.5dp) + crystal-clear convex center.
     float rimWidth = 9.5;
     float u = 1.0 - clamp(depth / rimWidth, 0.0, 1.0);
     float rimBend = (11.0 * u * u * u + 1.8 * u) * lift;
@@ -450,43 +424,34 @@ half4 main(float2 xy) {
     float2 refracted = p - convexMag - n * rimBend;
 
     float3 glass = sampleComposite(refracted);
-    // Crisp, subtle chromatic dispersion along the thick glass lip over real icons & edges.
     if (u > 0.04) {
         float2 disp = n * (1.10 * u * u * lift);
         glass.r = sampleComposite(refracted - disp).r;
         glass.b = sampleComposite(refracted + disp).b;
     }
 
-    // Optical vibrancy boost inside the liquid crystal bubble.
     float luma = dot(glass, float3(0.299, 0.587, 0.114));
     glass = clamp(mix(float3(luma), glass, 1.0 + 0.16 * lift), 0.0, 1.0);
 
-    // Dynamic lighting angle following finger X tilt and swipe velocity.
     float2 lightDir = normalize(float2(-0.56 + tilt * 0.85, -0.83 + flow * 0.42));
     float frontArc = pow(max(dot(n, lightDir), 0.0), 2.8);
     float backArc = pow(max(dot(n, -lightDir), 0.0), 3.6);
     float glint = pow(abs(dot(n, lightDir)), 5.0);
 
-    // Delicate inner glass wall thickness band (clean in Light mode, luminous depth in Dark).
     float wallSeam = 1.0 - smoothstep(0.0, 2.0, abs(depth - 2.2));
     glass *= 1.0 - wallSeam * lift * mix(0.065, 0.16, dark);
 
-    // Focused internal caustic ring + crystal cool sheen along curved bezel.
     float caustic = (1.0 - smoothstep(0.0, 4.8, abs(depth - 4.6))) * (0.35 * backArc + 0.65 * glint);
     glass = mix(glass, float3(0.86, 0.96, 1.0), lift * (u * u * mix(0.07, 0.13, dark) + caustic * mix(0.24, 0.40, dark)));
 
-    // Crisp dual-opposing Fresnel specular highlight on the glass rim.
     float rim = 1.0 - smoothstep(0.10, 1.40, abs(depth - 0.90));
     float rimAlpha = lift * rim * (mix(0.32, 0.24, dark) + frontArc * 0.68 + backArc * 0.42);
     glass = mix(glass, float3(1.0), clamp(rimAlpha, 0.0, 0.98));
 
-    // Gentle crystal illumination lift inside the droplet.
     glass += mix(float3(0.022, 0.028, 0.034), float3(0.042, 0.050, 0.062), dark) * lift;
 
-    // Seamless blend into the lifted droplet as lift rises from 0 to 1.
     float3 baseComp = sampleComposite(p);
     float3 material = clamp(mix(baseComp, glass, smoothstep(0.0, 0.45, lift)), 0.0, 1.0);
-    // Composite opaque droplet pixel over premultiplied shadowed outer edge.
     float3 outRgb = material * mask + float3(shadowedRaw.rgb) * (1.0 - mask);
     float outAlpha = mask + float(shadowedRaw.a) * (1.0 - mask);
     return half4(clamp(outRgb, 0.0, 1.0), clamp(outAlpha, 0.0, 1.0));

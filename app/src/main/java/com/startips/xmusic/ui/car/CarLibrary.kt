@@ -1,8 +1,10 @@
 package com.startips.xmusic.ui.car
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -31,6 +35,7 @@ import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.playback.PlaybackUiState
+import com.startips.xmusic.ui.components.m3e.LocalXmusicSnackbar
 import kotlinx.coroutines.delay
 
 @Composable
@@ -45,12 +50,77 @@ internal fun CarPill(label: String, selected: Boolean, enabled: Boolean = true, 
   ) { CarText(label, 16, bold = selected) }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CarTrackRow(track: MusicTrack, playing: Boolean, favorite: Boolean, play: () -> Unit) {
+  var showMenu by remember(track.id) { mutableStateOf(false) }
+  val snackbar = LocalXmusicSnackbar.current
+  val resources = LocalResources.current
+  if (showMenu) {
+    AlertDialog(
+      onDismissRequest = { showMenu = false },
+      title = { Text(track.name, maxLines = 1) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (track.singer.isNotBlank()) {
+            Text(track.singer, style = MaterialTheme.typography.bodyMedium)
+          }
+          Row(
+            Modifier
+              .fillMaxWidth()
+              .height(60.dp)
+              .clip(RoundedCornerShape(16.dp))
+              .background(MaterialTheme.colorScheme.secondaryContainer)
+              .clickable {
+                showMenu = false
+                AppGraph.playbackManager.insertPlayNext(track)
+                snackbar?.show(resources.getString(R.string.car_shell_added_next, track.name))
+              }
+              .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(26.dp))
+            Text(stringResource(R.string.car_shell_play_next), style = MaterialTheme.typography.titleMedium)
+          }
+          Row(
+            Modifier
+              .fillMaxWidth()
+              .height(60.dp)
+              .clip(RoundedCornerShape(16.dp))
+              .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+              .clickable {
+                showMenu = false
+                val added = AppGraph.playlistRepository.toggleFavorite(track)
+                AppGraph.playbackManager.onTrackFavoritedInUi(track, added)
+              }
+              .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            Icon(
+              if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+              null,
+              Modifier.size(26.dp),
+              tint = if (favorite) Color(0xFFFF4568) else LocalContentColor.current,
+            )
+            Text(
+              stringResource(if (favorite) R.string.car_shell_unfavorite else R.string.car_shell_favorite),
+              style = MaterialTheme.typography.titleMedium,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showMenu = false }) { Text(stringResource(R.string.car_shell_close)) }
+      },
+    )
+  }
   Row(
     Modifier.fillMaxWidth().height(78.dp).clip(RoundedCornerShape(18.dp))
       .background(if (playing) carInk().copy(.12f) else Color.Transparent)
-      .clickable(onClick = play).padding(start = 12.dp),
+      .combinedClickable(onClick = play, onLongClick = { showMenu = true })
+      .padding(start = 12.dp),
     horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
   ) {
     CarArt(track.img, 54.dp)

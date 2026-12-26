@@ -3,6 +3,7 @@ package com.startips.xmusic
 import com.startips.xmusic.data.car.sameRecording
 import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
+import com.startips.xmusic.playback.PlaybackManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
@@ -52,5 +53,15 @@ class CarSearchUnitTest {
       }
     }
     assertTrue(release.isCompleted)
+  }
+
+  @Test fun insertPlayNextPrependsAndDeduplicates() {
+    val a = song("a")
+    val b = song("b")
+    val c = song("c")
+    val first = PlaybackManager.prependPlayLaterTrack(listOf(a, b), c)
+    assertEquals(listOf(c, a, b), first)
+    val promoted = PlaybackManager.prependPlayLaterTrack(first, b)
+    assertEquals(listOf(b, c, a), promoted)
   }
 }

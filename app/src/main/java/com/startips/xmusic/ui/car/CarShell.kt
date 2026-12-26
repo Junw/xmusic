@@ -2,6 +2,7 @@ package com.startips.xmusic.ui.car
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,7 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -32,11 +35,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.startips.xmusic.BuildConfig
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.core.util.PowerSaveMonitor
+import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
 import com.startips.xmusic.playback.PlayMode
 import com.startips.xmusic.playback.PlaybackUiState
@@ -123,44 +128,81 @@ internal fun CarShell(
               CarTab.Library -> CarLibrary(state, favorites, preview, body)
             }
           }
-          Row(
+          Box(
             Modifier.fillMaxWidth().height(if (wide) 94.dp else 74.dp)
-              .then(if (now) Modifier else Modifier.background(ink.copy(.075f), RoundedCornerShape(34.dp))),
-            verticalAlignment = Alignment.CenterVertically,
+              .then(if (now) Modifier else Modifier.clip(RoundedCornerShape(34.dp)).background(ink.copy(.075f))),
           ) {
-            CarTransport(
-              state, state.currentTrack?.id in favorites, wide, compact,
-              Modifier.fillMaxWidth(fraction),
-              onStart = { select(CarTab.Library) },
-            )
-            if (compact && now) {
-              Spacer(Modifier.weight(1f))
-              CarAction(
-                if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                R.string.car_shell_favorite, 62.dp, liked = state.currentTrack?.id in favorites,
-                enabled = state.currentTrack != null,
-              ) { AppGraph.playbackManager.toggleCurrentFavorite() }
-              CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 62.dp) { queue = !queue }
-            } else if (!now) {
-              val track = state.currentTrack
-              Row(
-                Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) }.padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
-              ) {
-                CarArt(track?.img, if (wide) 62.dp else 48.dp)
-                Column(Modifier.weight(1f)) {
-                  CarText(track?.name ?: stringResource(R.string.car_shell_unavailable), 19, bold = true)
-                  if (track != null) CarText(track.singer, 16, muted = true)
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+              CarTransport(
+                state, state.currentTrack?.id in favorites, wide, compact,
+                Modifier.fillMaxWidth(fraction),
+                onStart = { select(CarTab.Library) },
+              )
+              if (compact && now) {
+                Spacer(Modifier.weight(1f))
+                CarAction(
+                  if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                  R.string.car_shell_favorite, 62.dp, liked = state.currentTrack?.id in favorites,
+                  enabled = state.currentTrack != null,
+                ) { AppGraph.playbackManager.toggleCurrentFavorite() }
+                CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 62.dp) { queue = !queue }
+              } else if (!now) {
+                val track = state.currentTrack
+                Row(
+                  Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) }.padding(horizontal = 12.dp),
+                  verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                  CarArt(track?.img, if (wide) 62.dp else 48.dp)
+                  Column(Modifier.weight(1f)) {
+                    CarText(track?.name ?: stringResource(R.string.car_shell_unavailable), 19, bold = true)
+                    if (track != null) CarText(track.singer, 16, muted = true)
+                  }
+                  if (track != null && wide) {
+                    CarMiniBarTime(track.durationSec)
+                  }
+                }
+                CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, if (wide) 78.dp else 60.dp) {
+                  queue = true
+                  select(CarTab.Now)
                 }
               }
-              CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, if (wide) 78.dp else 60.dp) {
-                queue = true
-                select(CarTab.Now)
-              }
+            }
+            if (!now && state.currentTrack != null) {
+              CarMiniBarProgress(
+                fallbackDuration = state.currentTrack.durationSec,
+                modifier = Modifier
+                  .align(Alignment.BottomCenter)
+                  .fillMaxWidth()
+                  .padding(horizontal = 24.dp)
+                  .height(3.5.dp),
+              )
             }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun CarMiniBarTime(fallbackDuration: Double) {
+  val progress by AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
+  val duration = progress.durationSec.takeIf { it > 0 } ?: fallbackDuration
+  CarText("${formatPlayTime(progress.positionSec)} / ${formatPlayTime(duration)}", 14, muted = true)
+}
+
+@Composable
+private fun CarMiniBarProgress(fallbackDuration: Double, modifier: Modifier = Modifier) {
+  val progress by AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
+  val duration = progress.durationSec.takeIf { it > 0 } ?: fallbackDuration
+  val fraction = if (duration > 0) (progress.positionSec / duration).toFloat().coerceIn(0f, 1f) else 0f
+  val ink = carInk()
+  Canvas(modifier) {
+    val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+    drawRoundRect(ink.copy(alpha = 0.16f), cornerRadius = corner)
+    val fillW = size.width * fraction
+    if (fillW > 0f) {
+      drawRoundRect(ink.copy(alpha = 0.85f), size = Size(fillW, size.height), cornerRadius = corner)
     }
   }
 }

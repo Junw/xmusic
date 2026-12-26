@@ -43,6 +43,9 @@
   <string name="car_shell_exit">退出车机模式</string>
   <string name="car_shell_offline">已显示缓存内容</string>
   <string name="car_shell_partial">部分来源暂不可用</string>
+  <string name="car_shell_play_next">下一首播放</string>
+  <string name="car_shell_added_next">已添加到下一首播放：%1$s</string>
+  <string name="car_shell_unfavorite">取消收藏</string>
   <plurals name="car_shell_tracks">
     <item quantity="other">%1$d 首</item>
   </plurals>

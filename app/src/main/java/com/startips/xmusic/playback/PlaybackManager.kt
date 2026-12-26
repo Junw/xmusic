@@ -341,6 +341,13 @@ class PlaybackManager(
       return playLaterQueue + track
     }
 
+    internal fun prependPlayLaterTrack(
+      playLaterQueue: List<MusicTrack>,
+      track: MusicTrack,
+    ): List<MusicTrack> {
+      return listOf(track) + playLaterQueue.filterNot { it.id == track.id }
+    }
+
     internal data class NextTrackResolution(
       val track: MusicTrack,
       val nextQueueIndex: Int,
@@ -1389,6 +1396,22 @@ class PlaybackManager(
       return
     }
     val updatedLater = appendPlayLaterTrack(s.playLaterQueue, track)
+    _state.update { it.copy(playLaterQueue = updatedLater) }
+    persistPlaybackSnapshot(sync = false)
+    scheduleNextTrackPrefetch()
+  }
+
+  /**
+   * Inserts [track] at the immediate next position (head of [PlaybackUiState.playLaterQueue])
+   * so clicking Next or finishing the current track plays it immediately next.
+   */
+  fun insertPlayNext(track: MusicTrack) {
+    val s = _state.value
+    if (s.queue.isEmpty() || s.currentTrack == null) {
+      playTrack(track, listOf(track))
+      return
+    }
+    val updatedLater = prependPlayLaterTrack(s.playLaterQueue, track)
     _state.update { it.copy(playLaterQueue = updatedLater) }
     persistPlaybackSnapshot(sync = false)
     scheduleNextTrackPrefetch()
