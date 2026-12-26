@@ -31,6 +31,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.startips.xmusic.R
@@ -96,10 +97,15 @@ internal fun CarRail(
   tab: CarTab, reduced: Boolean, backdrop: CarBackdrop,
   onTab: (CarTab) -> Unit, onSettings: () -> Unit,
 ) {
-  val ink = carInk()
+  val ink = if (backdrop.dark) Color.White else Color(0xFF0C1017)
+  val accent = if (backdrop.dark) Color(0xFF79CAFF) else Color(0xFF005FCA)
   val scope = rememberCoroutineScope()
   val simple = reduced || !ValueAnimator.areAnimatorsEnabled()
   val controller = remember(scope, simple) { RailController(scope, tab, simple) }
+  // The tint travels with the lens. Accessibility follows the committed page.
+  val highlighted by remember(controller) {
+    derivedStateOf { controller.frame.position.roundToInt().coerceIn(0, CarTab.entries.lastIndex) }
+  }
   val currentSelect by rememberUpdatedState(onTab)
   val currentTab by rememberUpdatedState(tab)
   val glass = remember(backdrop, reduced) { if (reduced) null else createRailGlass(backdrop) }
@@ -110,23 +116,22 @@ internal fun CarRail(
   BoxWithConstraints(
     Modifier.fillMaxHeight().width(110.dp).onGloballyPositioned { origin = it.positionInRoot() },
   ) {
-    val room = maxHeight - 18.dp
-    val height = ((room - 76.dp) / 3.4f).coerceIn(66.dp, 98.dp)
-    val gap = ((room - height * 3 - 72.dp) / 3).coerceIn(0.dp, 24.dp)
-    val pitch = height + gap
+    // One continuous capsule, with the last cell reserved for settings.
+    val inset = 8.dp
+    val pitch = (maxHeight - inset * 2) / (CarTab.entries.size + 1)
     Canvas(Modifier.matchParentSize()) {
       val frame = controller.frame
-      val y = 9.dp.toPx() + frame.position * pitch.toPx() + height.toPx() / 2
-      if (glass != null) glass.draw(this, origin, y, height.toPx(), frame)
-      else drawFallback(y, height.toPx(), ink, frame)
+      val y = inset.toPx() + (frame.position + .5f) * pitch.toPx()
+      if (glass != null) glass.draw(this, origin, y, pitch.toPx(), frame)
+      else drawFallback(y, pitch.toPx(), ink, frame)
     }
 
     // The parent observes touch before the selectable child. A tap keeps
     // normal TalkBack/keyboard semantics, a scrub owns the gesture after slop.
     Column(
-      Modifier.padding(9.dp).fillMaxWidth().pointerInput(controller, height, pitch) {
+      Modifier.padding(vertical = inset).fillMaxWidth().pointerInput(controller, pitch) {
         val step = pitch.toPx()
-        val half = height.toPx() / 2
+        val half = step / 2
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
           val initial = ((down.position.y - half) / step).roundToInt().coerceIn(0, 2)
@@ -146,7 +151,7 @@ internal fun CarRail(
               val location = ((p.y - half - grab) / step).coerceIn(0f, 2f)
               if (dragging) change.consume()
               if (!change.pressed) {
-                if (dragging && p.x in -size.width * .4f..size.width * 1.4f) {
+                if (dragging && p.y <= size.height && p.x in -size.width * .4f..size.width * 1.4f) {
                   destination = location.roundToInt()
                   currentSelect(CarTab.entries[destination])
                 }
@@ -159,17 +164,17 @@ internal fun CarRail(
           }
         }
       },
-      verticalArrangement = Arrangement.spacedBy(gap),
     ) {
       CarTab.entries.forEach { item ->
         val selected = item == tab
+        val tint = if (highlighted == item.ordinal) accent else ink
         val icon = when (item) {
           CarTab.Now -> Icons.Rounded.GraphicEq
           CarTab.Discover -> Icons.Rounded.Explore
           CarTab.Library -> Icons.Rounded.Person
         }
         Column(
-          Modifier.fillMaxWidth().height(height).selectable(
+          Modifier.fillMaxWidth().height(pitch).selectable(
             selected = selected, role = Role.Tab, indication = null,
             interactionSource = remember { MutableInteractionSource() },
           ) {
@@ -181,24 +186,24 @@ internal fun CarRail(
             val magnification = frame.lift * proximity
             scaleX = 1f + .095f * magnification
             scaleY = scaleX
-            alpha = .72f + .28f * proximity
+            alpha = .95f + .05f * proximity
           },
           horizontalAlignment = Alignment.CenterHorizontally,
           verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
         ) {
-          Icon(icon, null, Modifier.size(31.dp), tint = ink)
-          Text(stringResource(item.label), color = ink, fontSize = 15.sp, maxLines = 1)
+          Icon(icon, null, Modifier.size(34.dp), tint = tint)
+          Text(stringResource(item.label), color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         }
       }
     }
     Column(
-      Modifier.align(Alignment.BottomCenter).padding(9.dp).fillMaxWidth().height(70.dp)
+      Modifier.align(Alignment.BottomCenter).padding(bottom = inset).fillMaxWidth().height(pitch)
         .clip(CircleShape).clickable(onClick = onSettings),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-      Icon(Icons.Rounded.Settings, null, Modifier.size(29.dp), tint = ink.copy(.8f))
-      Text(stringResource(R.string.car_shell_settings), color = ink.copy(.8f), fontSize = 15.sp)
+      Icon(Icons.Rounded.Settings, null, Modifier.size(32.dp), tint = ink)
+      Text(stringResource(R.string.car_shell_settings), color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
   }
 }
@@ -209,12 +214,12 @@ private fun DrawScope.drawFallback(center: Float, height: Float, ink: Color, fra
   drawRoundRect(Brush.linearGradient(listOf(white.copy(.17f), white.copy(.055f), white.copy(.11f))), cornerRadius = radius)
   drawRoundRect(white.copy(.36f), cornerRadius = radius, style = Stroke(1.dp.toPx()))
   val z = frame.lift
-  val width = (92f + 22f * z).dp.toPx()
+  val width = (94f + 26f * z).dp.toPx()
   val extent = height + (14f * z + 26f * abs(frame.stretch)).dp.toPx()
   val pos = Offset((size.width - width) / 2, center - extent / 2)
   val bounds = Size(width, extent)
   val round = CornerRadius(minOf(width, extent) / 2)
-  drawRoundRect(ink.copy(.18f - .11f * z), pos, bounds, round)
+  drawRoundRect(ink.copy(.12f - .07f * z), pos, bounds, round)
   if (z == 0f) return
   val light = Offset(size.width * (.25f + frame.light * .2f), pos.y)
   drawRoundRect(Brush.radialGradient(listOf(white.copy(.46f), Color.Transparent), light, width * .7f),

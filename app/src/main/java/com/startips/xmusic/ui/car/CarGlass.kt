@@ -105,8 +105,8 @@ float3 backgroundAt(float2 p) {
 float3 tray(float2 p) {
     float2 halfSize = bounds.xy / (2.0 * bounds.z);
     float2 q = p - halfSize;
-    float d = distanceToEdge(q, halfSize, 52.0);
-    float2 n = normalAt(q, halfSize, 52.0);
+    float d = distanceToEdge(q, halfSize, halfSize.x);
+    float2 n = normalAt(q, halfSize, halfSize.x);
     float bend = 1.0 - smoothstep(0.0, 9.0, -d);
     float3 base = backgroundAt(p);
     float3 glass = backgroundAt(p - 24.0 * n * bend * bend);
@@ -126,15 +126,15 @@ half4 main(float2 xy) {
     float flow = lens.w;
     float speed = abs(flow);
     float2 q = p - float2(bounds.x / (2.0 * bounds.z) + tilt * lift * 2.7, lens.x / bounds.z);
-    float2 halfSize = float2(46.0 + lift * 14.0 - speed * 4.5, lens.y / (2.0 * bounds.z) + lift * 10.0 + speed * 15.0);
+    float2 halfSize = float2(47.0 + lift * 13.0 - speed * 4.5, lens.y / (2.0 * bounds.z) + lift * 10.0 + speed * 15.0);
     // The leading edge swells. The trailing wall narrows and catches up.
     float along = clamp(q.y / halfSize.y, -1.0, 1.0);
     q.x *= 1.0 - 0.11 * flow * along + 0.11 * speed * (1.0 - along * along);
-    float radius = min(halfSize.x, halfSize.y) * 0.96;
+    float radius = min(halfSize.x, halfSize.y);
     float d = distanceToEdge(q, halfSize, radius);
     if (d > 13.0) return half4(base, 1.0);
     float mask = 1.0 - smoothstep(-0.5, 0.5, d);
-    float3 frost = mix(base, mix(float3(0.12,0.21,0.33),float3(0.86,0.91,0.98),dark), mix(0.125,0.204,dark));
+    float3 frost = mix(base, float3(dark), mix(0.095,0.12,dark));
     if (lift < 0.001) return half4(mix(base, frost, mask), 1.0);
     float2 n = normalAt(q, halfSize, radius);
     float shadow = 1.0 - smoothstep(-1.0, 12.0, d - 3.0 * n.y);
