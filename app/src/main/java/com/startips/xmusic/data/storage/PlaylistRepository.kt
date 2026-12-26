@@ -221,6 +221,9 @@ class PlaylistRepository(
   private val _localTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
   val localTracks: StateFlow<List<MusicTrack>> = _localTracks.asStateFlow()
 
+  private val _recentTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
+  val recentTracks: StateFlow<List<MusicTrack>> = _recentTracks.asStateFlow()
+
   private val _userPlaylists = MutableStateFlow<List<UserPlaylistInfo>>(emptyList())
   val userPlaylists: StateFlow<List<UserPlaylistInfo>> = _userPlaylists.asStateFlow()
 
@@ -960,6 +963,7 @@ class PlaylistRepository(
     _downloadedTrackIds.value = downloads.mapTo(HashSet()) { it.id }
 
     _localTracks.value = tracksCache[LIST_ID_LOCAL].orEmpty()
+    _recentTracks.value = tracksCache[LIST_ID_DEFAULT].orEmpty()
     _activeTracks.value = tracksCache[_selectedListId.value].orEmpty()
 
     val counts = LinkedHashMap<String, Int>(tracksCache.size)

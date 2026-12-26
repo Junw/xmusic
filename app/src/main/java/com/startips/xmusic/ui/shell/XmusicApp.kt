@@ -227,6 +227,8 @@ import com.startips.xmusic.ui.screen.home.MyLibraryScreen
 import com.startips.xmusic.ui.screen.home.SearchScreen
 import com.startips.xmusic.ui.screen.home.SongListScreen
 import com.startips.xmusic.ui.theme.HomeHeaderMetrics
+import com.startips.xmusic.ui.car.CarShell
+import com.startips.xmusic.ui.theme.LocalBaseDensity
 import com.startips.xmusic.ui.theme.LocalHomeBottomInset
 import com.startips.xmusic.ui.theme.LocalXmusicExtraColors
 import com.startips.xmusic.ui.theme.LocalXmusicHaptics
@@ -361,6 +363,9 @@ fun XmusicApp() {
     ) {
       val isHorizontal = resolveHorizontalLayout(maxWidth.value, maxHeight.value, settings.carMode)
       val isCarLayout = settings.carMode && isHorizontal
+      val baseDensity = LocalBaseDensity.current ?: LocalDensity.current
+      val carShell = settings.carMode && maxWidth > maxHeight * 1.05f &&
+        with(baseDensity) { constraints.maxWidth.toDp() >= 600.dp && constraints.maxHeight.toDp() >= 340.dp }
 
       val homeTabSlot = remember {
         movableContentOf<Modifier, Boolean> { contentMod, horizontal ->
@@ -393,7 +398,7 @@ fun XmusicApp() {
       // FluidBackdrop stays outside hazeSource so its AGSL AndroidView never triggers
       // per-frame full-screen offscreen layer captures; translucent frosted chrome
       // naturally lets the soft fluid glow shine through beneath blurred Compose content.
-      FluidBackdrop(
+      if (!carShell) FluidBackdrop(
         enabled = settings.dynamicBg,
         playing = playbackState.isPlaying,
         occluded = showSettingsSheet || showPlayDetail,
@@ -410,7 +415,16 @@ fun XmusicApp() {
         LocalHomeBottomInset provides bottomOverlayInset,
         LocalXmusicHazeState provides if (isHorizontal) null else hazeState,
       ) {
-        if (isHorizontal) {
+        if (carShell) {
+          CompositionLocalProvider(LocalDensity provides baseDensity) {
+            CarShell(
+              state = playbackState,
+              favorites = favoriteIds,
+              settings = settings,
+              onSettings = { showSettingsSheet = true },
+            )
+          }
+        } else if (isHorizontal) {
           val safeInsets = WindowInsets.safeDrawing.asPaddingValues()
           val layoutDirection = LocalLayoutDirection.current
           val startInset = safeInsets.calculateStartPadding(layoutDirection)

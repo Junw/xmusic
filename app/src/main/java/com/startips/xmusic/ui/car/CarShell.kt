@@ -1,0 +1,238 @@
+package com.startips.xmusic.ui.car
+
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.startips.xmusic.BuildConfig
+import com.startips.xmusic.R
+import com.startips.xmusic.core.AppGraph
+import com.startips.xmusic.core.util.PowerSaveMonitor
+import com.startips.xmusic.data.storage.AppSettings
+import com.startips.xmusic.playback.PlayMode
+import com.startips.xmusic.playback.PlaybackUiState
+
+
+@Composable
+internal fun carInk() = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color.White else Color(0xFF142336)
+
+@Composable
+internal fun CarShell(
+  state: PlaybackUiState,
+  favorites: Set<String>,
+  settings: AppSettings,
+  onSettings: () -> Unit,
+) {
+  var tab by rememberSaveable { mutableStateOf(CarTab.Now) }
+  var queue by rememberSaveable { mutableStateOf(false) }
+  var focus by rememberSaveable { mutableStateOf(false) }
+  var simpleSettings by remember { mutableStateOf(false) }
+  val holder = rememberSaveableStateHolder()
+  // Full interaction testing is confined to a debug AVD until a trusted
+  // parked-state provider is available. Never infer parking from speed.
+  val preview = BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish")
+  val reduced = PowerSaveMonitor.rememberPowerSaveMode() || !preview
+  val ink = carInk()
+  val dark = ink == Color.White
+  val accent = state.coverSeedColor?.takeIf { settings.dynamicCoverColor } ?: Color(0xFFCA874C)
+  fun select(next: CarTab) {
+    tab = next
+    focus = false
+  }
+  val settingsAction: () -> Unit = { if (preview) onSettings() else simpleSettings = true }
+  BackHandler(enabled = focus || tab != CarTab.Now || queue) {
+    when {
+      focus -> focus = false
+      tab != CarTab.Now -> select(CarTab.Now)
+      else -> queue = false
+    }
+  }
+  if (simpleSettings) {
+    AlertDialog(
+      onDismissRequest = { simpleSettings = false },
+      title = { Text(stringResource(R.string.car_shell_settings)) },
+      text = { Text(stringResource(R.string.car_shell_restricted)) },
+      confirmButton = {
+        TextButton(onClick = { simpleSettings = false }) { Text(stringResource(R.string.car_shell_close)) }
+      },
+      dismissButton = {
+        TextButton(onClick = {
+          simpleSettings = false
+          AppGraph.settingsRepository.update { it.copy(carMode = false) }
+        }) { Text(stringResource(R.string.car_shell_exit)) }
+      },
+    )
+  }
+  CompositionLocalProvider(LocalContentColor provides ink) {
+    BoxWithConstraints(
+      Modifier.fillMaxSize().drawWithCache {
+        fun glow(color: Color, x: Float, y: Float, radius: Float) = Brush.radialGradient(
+          listOf(color, Color.Transparent), Offset(size.width * x, size.height * y), size.width * radius,
+        )
+        val warm = glow(accent.copy(if (dark) .46f else .24f), .29f, .25f, .30f)
+        val blue = glow(Color(0xFF367BC6).copy(if (dark) .36f else .20f), .48f, .78f, .45f)
+        val teal = glow(Color(0xFF218E9B).copy(if (dark) .42f else .19f), .04f, .68f, .32f)
+        onDrawBehind {
+          drawRect(if (dark) Color(0xFF090D14) else Color(0xFFE7EFF8))
+          drawRect(warm)
+          drawRect(blue)
+          drawRect(teal)
+        }
+      }.windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+      val wide = maxWidth >= 1100.dp && maxHeight >= 560.dp
+      val compact = maxWidth < 800.dp || maxHeight < 420.dp
+      val space = if (wide) 24.dp else 10.dp
+      Row(Modifier.fillMaxSize().padding(space), horizontalArrangement = Arrangement.spacedBy(space)) {
+        if (!focus) CarRail(tab, reduced, ::select, settingsAction)
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          val now = tab == CarTab.Now
+          val fraction = if (wide) .44f else .51f
+          val body = Modifier.weight(1f).fillMaxWidth()
+          holder.SaveableStateProvider(tab.name) {
+            when (tab) {
+              CarTab.Now -> CarNowPlaying(
+                state, favorites, settings, body, fraction, wide, compact, preview, queue,
+                onQueue = { queue = it }, onFocus = { focus = !focus },
+                onLibrary = { select(CarTab.Library) }, onDiscover = { select(CarTab.Discover) },
+              )
+              CarTab.Discover -> CarDiscover(state, favorites, preview, body, onSettings = settingsAction)
+              CarTab.Library -> CarLibrary(state, favorites, preview, body)
+            }
+          }
+          Row(
+            Modifier.fillMaxWidth().height(if (wide) 94.dp else 74.dp)
+              .then(if (now) Modifier else Modifier.background(ink.copy(.075f), RoundedCornerShape(34.dp))),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CarTransport(
+              state, state.currentTrack?.id in favorites, wide,
+              Modifier.fillMaxWidth(if (compact && now) 1f else fraction),
+              onStart = { select(CarTab.Library) },
+            )
+            if (!now) {
+              val track = state.currentTrack
+              Row(
+                Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) }.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                CarArt(track?.img, if (wide) 62.dp else 48.dp)
+                Column(Modifier.weight(1f)) {
+                  CarText(track?.name ?: stringResource(R.string.car_shell_unavailable), 19, true)
+                  if (track != null) CarText(track.singer, 16, muted = true)
+                }
+              }
+              CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, if (wide) 78.dp else 60.dp) {
+                queue = true
+                select(CarTab.Now)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun CarText(text: String, size: Int, bold: Boolean = false, muted: Boolean = false, modifier: Modifier = Modifier) {
+  Text(
+    text, modifier, color = carInk().copy(if (muted) .69f else 1f),
+    fontSize = size.sp, lineHeight = (size * 1.3f).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal,
+  )
+}
+
+@Composable
+internal fun CarArt(url: String?, side: Dp) {
+  Box(
+    Modifier.size(side).clip(RoundedCornerShape(12)).background(
+      Brush.linearGradient(listOf(Color(0xFF539DA1), Color(0xFF355479), Color(0xFF493A64))),
+    ), contentAlignment = Alignment.Center,
+  ) {
+    Icon(Icons.Rounded.GraphicEq, null, Modifier.size(side * .54f), tint = Color.White.copy(.75f))
+    if (!url.isNullOrBlank()) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+  }
+}
+
+@Composable
+internal fun CarAction(
+  icon: ImageVector, label: Int, size: Dp = 68.dp, main: Boolean = false, liked: Boolean = false,
+  enabled: Boolean = true, onClick: () -> Unit,
+) {
+  val ink = carInk()
+  Box(
+    Modifier.size(size).clip(CircleShape).background(if (main) ink else Color.Transparent)
+      .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+    contentAlignment = Alignment.Center,
+  ) {
+    val tint = when {
+      !enabled -> ink.copy(.32f)
+      main -> if (ink == Color.White) Color(0xFF091526) else Color.White
+      liked -> Color(0xFFFF4568)
+      else -> ink
+    }
+    Icon(icon, stringResource(label), Modifier.size(if (main) 42.dp else 32.dp), tint = tint)
+  }
+}
+
+@Composable
+private fun CarTransport(state: PlaybackUiState, favorite: Boolean, wide: Boolean, modifier: Modifier, onStart: () -> Unit) {
+  val player = AppGraph.playbackManager
+  val available = state.currentTrack != null
+  val size = if (wide) 76.dp else 62.dp
+  val playing = state.isPlaying
+  BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+    val extra = maxWidth >= size * 5 + 16.dp
+    Row(Modifier.widthIn(max = 484.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+      if (extra) {
+        val (icon, label) = when (state.playMode) {
+          PlayMode.RANDOM -> Icons.Rounded.Shuffle to R.string.car_shell_shuffle
+          PlayMode.SINGLE_LOOP -> Icons.Rounded.RepeatOne to R.string.car_shell_repeat
+          PlayMode.LIST -> Icons.AutoMirrored.Rounded.QueueMusic to R.string.car_shell_list
+          PlayMode.LIST_LOOP -> Icons.Rounded.Repeat to R.string.car_shell_loop
+        }
+        CarAction(icon, label, size) { player.cyclePlayMode() }
+      }
+      CarAction(Icons.Rounded.SkipPrevious, R.string.car_shell_prev, size, enabled = available) { player.playPrevious() }
+      CarAction(
+        if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+        if (playing) R.string.car_shell_pause else R.string.car_shell_play,
+        if (wide) 88.dp else 72.dp, main = true,
+      ) { if (available) player.togglePlayPause() else onStart() }
+      CarAction(Icons.Rounded.SkipNext, R.string.car_shell_next, size, enabled = available) { player.playNext() }
+      if (extra) CarAction(
+        if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+        R.string.car_shell_favorite, size, liked = favorite, enabled = available,
+      ) { player.toggleCurrentFavorite() }
+    }
+  }
+}
