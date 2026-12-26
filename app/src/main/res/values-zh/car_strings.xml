@@ -46,6 +46,17 @@
   <string name="car_shell_play_next">下一首播放</string>
   <string name="car_shell_added_next">已添加到下一首播放：%1$s</string>
   <string name="car_shell_unfavorite">取消收藏</string>
+  <string name="car_shell_load_more">加载更多</string>
+  <string name="car_discover_view_all">查看全部</string>
+  <string name="car_discover_hot_songs">全网热歌</string>
+  <string name="car_search_placeholder">搜索歌曲、歌单、歌手或专辑</string>
+  <string name="car_search_tab_songs">歌曲</string>
+  <string name="car_search_tab_playlists">歌单</string>
+  <string name="car_search_tab_artists">歌手</string>
+  <string name="car_search_tab_albums">专辑</string>
+  <string name="car_search_history">搜索历史</string>
+  <string name="car_search_hot">热门搜索</string>
+  <string name="car_search_clear">清空</string>
   <plurals name="car_shell_tracks">
     <item quantity="other">%1$d 首</item>
   </plurals>

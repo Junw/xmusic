@@ -1,8 +1,16 @@
 package com.startips.xmusic
 
+import com.startips.xmusic.data.car.groupTracksByAlbum
+import com.startips.xmusic.data.car.groupTracksByArtist
+import com.startips.xmusic.data.car.interleaveUniquePlaylists
+import com.startips.xmusic.data.car.interleaveUniqueTracks
+import com.startips.xmusic.data.car.pickDiverseBoards
 import com.startips.xmusic.data.car.sameRecording
 import com.startips.xmusic.data.car.searchCarMusic
+import com.startips.xmusic.data.car.searchCarPlaylists
+import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
+import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.playback.PlaybackManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.collect
@@ -63,5 +71,46 @@ class CarSearchUnitTest {
     assertEquals(listOf(c, a, b), first)
     val promoted = PlaybackManager.prependPlayLaterTrack(first, b)
     assertEquals(listOf(b, c, a), promoted)
+  }
+
+  @Test fun groupsTracksByArtistAndAlbumWithRelevanceBoost() {
+    val jay1 = song("wy").copy(id = "1", name = "晴天", singer = "周杰伦", albumName = "叶惠美")
+    val jay2 = song("tx").copy(id = "2", name = "以父之名", singer = "周杰伦", albumName = "叶惠美")
+    val collab = song("kw").copy(id = "3", name = "珊瑚海", singer = "周杰伦、Lara", albumName = "十一月的萧邦")
+    val other = song("wy").copy(id = "4", name = "江南", singer = "林俊杰", albumName = "第二天堂")
+
+    val artists = groupTracksByArtist(listOf(other, jay1, jay2, collab), keyword = "周杰伦")
+    assertEquals("周杰伦", artists.first().name)
+    assertEquals(3, artists.first().tracks.size)
+    assertTrue(artists.any { it.name == "Lara" && it.tracks.size == 1 })
+
+    val albums = groupTracksByAlbum(listOf(other, jay1, jay2, collab), keyword = "叶惠美")
+    assertEquals("叶惠美", albums.first().name)
+    assertEquals(2, albums.first().tracks.size)
+  }
+
+  @Test fun interleavesMultiPlatformPlaylistsTracksAndBoards() = runBlocking {
+    val pWy = SongListItem(id = "1", name = "热歌精选", author = "A", img = null, playCount = null, source = "wy")
+    val pTxDup = SongListItem(id = "2", name = "热歌精选", author = "B", img = null, playCount = null, source = "tx")
+    val pTx = SongListItem(id = "3", name = "夜色驾驶", author = "B", img = null, playCount = null, source = "tx")
+    val interleavedPl = interleaveUniquePlaylists(listOf(listOf(pWy), listOf(pTxDup, pTx)))
+    assertEquals(listOf(pWy, pTx), interleavedPl)
+
+    val tWy = song("wy").copy(id = "w1", name = "晴天", singer = "周杰伦", albumName = "叶惠美", durationSec = 269.0)
+    val tTxDup = song("tx").copy(id = "t1", name = "晴天", singer = "周杰伦", albumName = "叶惠美", durationSec = 270.0)
+    val tKw = song("kw").copy(id = "k1", name = "夜曲", singer = "周杰伦", albumName = "十一月的萧邦", durationSec = 226.0)
+    val mergedTracks = interleaveUniqueTracks(listOf(listOf(tWy), listOf(tTxDup, tKw)), limit = 10)
+    assertEquals(listOf(tWy, tKw), mergedTracks)
+
+    val bWy = LeaderboardItem(id = "1", name = "热歌榜", bangId = "1", source = "wy")
+    val bTxDup = LeaderboardItem(id = "2", name = "热歌榜", bangId = "2", source = "tx")
+    val bTxNew = LeaderboardItem(id = "3", name = "新歌榜", bangId = "3", source = "tx")
+    assertEquals(listOf(bWy, bTxNew), pickDiverseBoards(listOf(listOf(bWy), listOf(bTxDup, bTxNew))))
+
+    var last = 0
+    searchCarPlaylists(listOf("wy", "tx")) { src ->
+      if (src == "wy") listOf(pWy) else listOf(pTx)
+    }.collect { last = it.playlists.size }
+    assertEquals(2, last)
   }
 }

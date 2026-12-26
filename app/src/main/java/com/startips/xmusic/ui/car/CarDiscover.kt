@@ -3,17 +3,17 @@ package com.startips.xmusic.ui.car
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -26,43 +26,38 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
+import com.startips.xmusic.data.car.interleaveUniquePlaylists
+import com.startips.xmusic.data.car.interleaveUniqueTracks
+import com.startips.xmusic.data.car.pickDiverseBoards
 import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.playback.PlaybackUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
-private data class Section<T>(val items: List<T> = emptyList(), val loading: Boolean = true, val failed: Boolean = false)
+private data class MultiDiscoverState(
+  val playlists: List<SongListItem> = emptyList(),
+  val playlistsPage: Int = 1,
+  val hasMorePlaylists: Boolean = true,
+  val hotTracks: List<MusicTrack> = emptyList(),
+  val boards: List<LeaderboardItem> = emptyList(),
+  val loading: Boolean = true,
+  val failed: Boolean = false,
+)
 
-// Cache, network and error state are independent per section. No prefetch on the player page.
-@Composable
-private fun <T> cachedSection(
-  cacheKey: String, read: suspend () -> List<T>?, fetch: suspend () -> List<T>,
-): Section<T> = key(cacheKey) {
-  val result by produceState(Section<T>()) {
-    try {
-      val cached = read().orEmpty()
-      if (cached.isNotEmpty()) value = Section(cached, loading = true)
-      val fresh = fetch()
-      value = Section(fresh.ifEmpty { cached }, loading = false, failed = fresh.isEmpty() && cached.isNotEmpty())
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Exception) {
-      value = value.copy(loading = false, failed = true)
-    }
-  }
-  result
-}
-
-@Composable
-private fun SectionInfo(section: Section<*>, retry: () -> Unit) {
-  if (section.loading && section.items.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-  if (section.failed) {
-    val message = if (section.items.isEmpty()) R.string.car_shell_failed else R.string.car_shell_offline
-    CarPill(stringResource(message), false, onClick = retry)
-  }
-}
+private val CHART_CARD_TINTS = listOf(
+  Color(0xFF3E8CA6),
+  Color(0xFF6B5CC2),
+  Color(0xFFC25874),
+  Color(0xFF3A9B7E),
+  Color(0xFFC77F42),
+  Color(0xFF4B74C4),
+)
 
 @Composable
 internal fun CarDiscover(
@@ -75,89 +70,334 @@ internal fun CarDiscover(
   val liked by library.favoriteTracks.collectAsStateWithLifecycle()
   val recent by library.recentTracks.collectAsStateWithLifecycle()
   val downloaded by library.downloadedTracks.collectAsStateWithLifecycle()
-  val source = musicSources().firstOrNull() ?: "wy"
-  val cache = AppGraph.browseCacheRepository
+  val activeSources = musicSources().take(4).ifEmpty { listOf("wy") }
+  val scope = rememberCoroutineScope()
+
   var searching by rememberSaveable { mutableStateOf(false) }
+  var showAllPlaylists by rememberSaveable { mutableStateOf(false) }
   var detailId by rememberSaveable { mutableStateOf<String?>(null) }
   var detailSource by rememberSaveable { mutableStateOf("") }
-  var title by rememberSaveable { mutableStateOf("") }
-  var chart by rememberSaveable { mutableStateOf(false) }
+  var detailTitle by rememberSaveable { mutableStateOf("") }
+  var detailIsChart by rememberSaveable { mutableStateOf(false) }
   var retry by remember { mutableIntStateOf(0) }
-  val id = detailId
+
+  var discover by remember(activeSources, retry) { mutableStateOf(MultiDiscoverState()) }
+  var loadingMorePlaylists by remember(activeSources, retry) { mutableStateOf(false) }
+
+  // Multi-platform concurrent discovery loader (playlists + hot songs + charts across all active sources)
+  LaunchedEffect(activeSources, retry, preview) {
+    if (!preview) return@LaunchedEffect
+    val cache = AppGraph.browseCacheRepository
+    // 1. Instant warm-start from disk/memory cache across sources
+    val cachedPlaylists = activeSources.map { src ->
+      runCatching { cache.readCachedSongList(src, "")?.data?.list.orEmpty() }.getOrDefault(emptyList())
+    }
+    val cachedBoards = activeSources.map { src ->
+      runCatching { cache.readCachedLeaderboards(src)?.data.orEmpty() }.getOrDefault(emptyList())
+    }
+    val warmPlaylists = interleaveUniquePlaylists(cachedPlaylists)
+    val warmBoards = pickDiverseBoards(cachedBoards, maxCount = 12)
+    if (warmPlaylists.isNotEmpty() || warmBoards.isNotEmpty()) {
+      discover = discover.copy(
+        playlists = warmPlaylists,
+        boards = warmBoards,
+        loading = true,
+      )
+    }
+
+    // 2. Concurrent network refresh across active platforms
+    try {
+      coroutineScope {
+        val plDeferred = activeSources.map { src ->
+          async {
+            try {
+              cache.fetchSongListPage(src, "", 1).list
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (_: Exception) {
+              emptyList()
+            }
+          }
+        }
+        val boardDeferred = activeSources.map { src ->
+          async {
+            try {
+              src to cache.fetchLeaderboards(src)
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (_: Exception) {
+              src to emptyList()
+            }
+          }
+        }
+
+        val freshPlaylists = interleaveUniquePlaylists(plDeferred.awaitAll())
+        val boardPairs = boardDeferred.awaitAll()
+        val freshBoards = pickDiverseBoards(boardPairs.map { it.second }, maxCount = 12)
+
+        discover = discover.copy(
+          playlists = freshPlaylists.ifEmpty { discover.playlists },
+          boards = freshBoards.ifEmpty { discover.boards },
+          loading = freshPlaylists.isEmpty() && freshBoards.isEmpty(),
+          failed = freshPlaylists.isEmpty() && freshBoards.isEmpty() && discover.playlists.isEmpty(),
+        )
+
+        // 3. Concurrently fetch top hot-songs chart from each active platform and merge uniquely
+        val hotTrackBatches = boardPairs.mapNotNull { (src, list) ->
+          val hotBoard = list.firstOrNull {
+            it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
+          } ?: list.firstOrNull()
+          hotBoard?.let { src to it.bangId }
+        }.take(4).map { (src, bangId) ->
+          async {
+            try {
+              cache.fetchLeaderboardDetail(src, bangId).list.take(12)
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (_: Exception) {
+              emptyList()
+            }
+          }
+        }.awaitAll()
+
+        val mergedHotTracks = interleaveUniqueTracks(hotTrackBatches, limit = 16)
+        discover = discover.copy(
+          hotTracks = mergedHotTracks.ifEmpty { discover.hotTracks },
+          loading = false,
+        )
+      }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: Exception) {
+      discover = discover.copy(loading = false, failed = discover.playlists.isEmpty())
+    }
+  }
+
+  fun loadNextPlaylistPage() {
+    if (loadingMorePlaylists || !discover.hasMorePlaylists) return
+    loadingMorePlaylists = true
+    val nextPage = discover.playlistsPage + 1
+    val cache = AppGraph.browseCacheRepository
+    scope.launch {
+      try {
+        val batches = coroutineScope {
+          activeSources.map { src ->
+            async {
+              try {
+                cache.fetchSongListPage(src, "", nextPage).list
+              } catch (ce: CancellationException) {
+                throw ce
+              } catch (_: Exception) {
+                emptyList()
+              }
+            }
+          }.awaitAll()
+        }
+        val freshInterleaved = interleaveUniquePlaylists(batches)
+        val existingKeys = discover.playlists.mapTo(HashSet()) { "${it.source}|${it.id}" }
+        val existingNames = discover.playlists.mapTo(HashSet()) { it.name.trim().lowercase() }
+        val newlyAdded = freshInterleaved.filter { item ->
+          existingKeys.add("${item.source}|${item.id}") &&
+            (item.name.isBlank() || existingNames.add(item.name.trim().lowercase()))
+        }
+        discover = discover.copy(
+          playlists = discover.playlists + newlyAdded,
+          playlistsPage = if (newlyAdded.isNotEmpty()) nextPage else discover.playlistsPage,
+          hasMorePlaylists = newlyAdded.isNotEmpty(),
+        )
+      } finally {
+        loadingMorePlaylists = false
+      }
+    }
+  }
+
   Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
     if (searching && preview) {
       CarSearchPanel(state, favorites) { searching = false }
       return@Column
     }
-    if (id != null && preview) {
+
+    val openId = detailId
+    if (openId != null && preview) {
       BackHandler { detailId = null }
-      BrowseHeader(title, back = { detailId = null })
-      val songs = cachedSection<MusicTrack>("$detailSource/$chart/$id/$retry", read = {
-        if (chart) cache.readCachedLeaderboardDetail(detailSource, id)?.data?.list
-        else cache.readCachedSongListDetail(detailSource, id)?.data?.list
-      }, fetch = {
-        if (chart) cache.fetchLeaderboardDetail(detailSource, id).list
-        else cache.fetchSongListDetail(detailSource, id).list
-      })
-      SectionInfo(songs) { retry++ }
-      if (songs.items.isNotEmpty() || (!songs.loading && !songs.failed)) {
-        CarTracks(songs.items, state.currentTrack?.id, favorites)
-      }
+      CarOnlineDetailView(
+        title = detailTitle,
+        source = detailSource,
+        id = openId,
+        isChart = detailIsChart,
+        currentTrackId = state.currentTrack?.id,
+        favorites = favorites,
+        onBack = { detailId = null },
+      )
       return@Column
     }
-    BrowseHeader(stringResource(R.string.car_shell_discover), search = if (preview) ({ searching = true }) else null)
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Shortcut(R.string.car_shell_resume, state.currentTrack?.name ?: recent.firstOrNull()?.name.orEmpty(), Color(0xFF3596AF),
-          enabled = state.currentTrack != null || recent.isNotEmpty()) {
-          if (state.currentTrack == null) recent.firstOrNull()?.let { player.playTrack(it, recent) }
-          else if (!state.isPlaying) player.togglePlayPause()
+
+    if (showAllPlaylists && preview) {
+      BackHandler { showAllPlaylists = false }
+      BrowseHeader(stringResource(R.string.car_shell_featured), back = { showAllPlaylists = false })
+      LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        items(discover.playlists.chunked(5)) { rowItems ->
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            rowItems.forEach { entry ->
+              PlaylistCard(entry, Modifier.weight(1f)) {
+                detailTitle = entry.name
+                detailSource = entry.source
+                detailId = entry.id
+                detailIsChart = false
+              }
+            }
+            repeat(5 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+          }
         }
-        Shortcut(R.string.car_shell_radio, state.privateRadioError.orEmpty(), Color(0xFF7263BF),
-          enabled = !state.privateRadioLoading && status is UserApiStatus.Ready) { player.togglePrivateRadio() }
-        Shortcut(R.string.car_shell_favorites, trackCountLabel(liked.size), Color(0xFFCA5570),
-          enabled = liked.isNotEmpty()) { liked.firstOrNull()?.let { player.playTrack(it, liked) } }
-      }
-      if (!preview) {
-        CarText(stringResource(R.string.car_shell_downloads), 21, bold = true)
-        downloaded.take(6).forEach { song ->
-          CarTrackRow(song, song.id == state.currentTrack?.id, song.id in favorites) { player.playTrack(song, downloaded) }
-        }
-        return@Column
-      }
-      if (status !is UserApiStatus.Ready) {
-        CarPill(stringResource(R.string.car_shell_no_source), false, onClick = onSettings)
-      }
-      val featured = cachedSection<SongListItem>("$source/list/$retry",
-        read = { cache.readCachedSongList(source, "")?.data?.list },
-        fetch = { cache.fetchSongListPage(source, "", 1).list })
-      val boards = cachedSection<LeaderboardItem>("$source/board/$retry",
-        read = { cache.readCachedLeaderboards(source)?.data },
-        fetch = { cache.fetchLeaderboards(source) })
-      CarText(stringResource(R.string.car_shell_featured), 21, bold = true)
-      SectionInfo(featured) { retry++ }
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        items(featured.items.take(10)) { entry ->
-          Column(Modifier.width(160.dp).clickable {
-            title = entry.name
-            detailSource = source
-            detailId = entry.id
-            chart = false
-          }, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            CarArt(entry.img, 160.dp)
-            CarText(entry.name, 16, bold = true)
+        if (discover.hasMorePlaylists) {
+          item {
+            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+              CarPill(
+                label = stringResource(if (loadingMorePlaylists) R.string.car_shell_loading else R.string.car_shell_load_more),
+                selected = false,
+                enabled = !loadingMorePlaylists,
+                onClick = ::loadNextPlaylistPage,
+              )
+            }
           }
         }
       }
-      if (boards.items.isNotEmpty()) CarText(stringResource(R.string.car_shell_charts), 21, bold = true)
-      SectionInfo(boards) { retry++ }
-      Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        boards.items.take(8).forEach { board ->
-          CarPill(board.name, false) {
-            title = board.name
-            detailSource = source
-            detailId = board.bangId
-            chart = true
+      return@Column
+    }
+
+    BrowseHeader(stringResource(R.string.car_shell_discover), search = if (preview) ({ searching = true }) else null)
+
+    if (!preview) {
+      Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ShortcutRow(state, liked, recent, status, player)
+        CarText(stringResource(R.string.car_shell_downloads), 21, bold = true)
+        CarTracks(downloaded.take(6), state.currentTrack?.id, favorites)
+      }
+      return@Column
+    }
+
+    LazyColumn(
+      modifier = Modifier.weight(1f).fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(20.dp),
+      contentPadding = PaddingValues(bottom = 12.dp),
+    ) {
+      // Zone 1: 3 Quick-action Hero Cards
+      item { ShortcutRow(state, liked, recent, status, player) }
+
+      if (status !is UserApiStatus.Ready) {
+        item { CarPill(stringResource(R.string.car_shell_no_source), false, onClick = onSettings) }
+      }
+
+      if (discover.loading && discover.playlists.isEmpty()) {
+        item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+      }
+      if (discover.failed) {
+        item { CarPill(stringResource(R.string.car_shell_failed), false) { retry++ } }
+      }
+
+      // Zone 2: Multi-platform Hot Playlists (with horizontal Load More + View All grid)
+      if (discover.playlists.isNotEmpty()) {
+        item {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              CarText(stringResource(R.string.car_shell_featured), 21, bold = true, modifier = Modifier.weight(1f))
+              CarPill(stringResource(R.string.car_discover_view_all), false) { showAllPlaylists = true }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+              items(discover.playlists, key = { "${it.source}|${it.id}" }) { entry ->
+                PlaylistCard(entry, Modifier.width(152.dp)) {
+                  detailTitle = entry.name
+                  detailSource = entry.source
+                  detailId = entry.id
+                  detailIsChart = false
+                }
+              }
+              if (discover.hasMorePlaylists) {
+                item(key = "load_more_playlists") {
+                  Column(
+                    Modifier
+                      .width(132.dp)
+                      .height(152.dp)
+                      .clip(RoundedCornerShape(18.dp))
+                      .background(carInk().copy(.08f))
+                      .clickable(enabled = !loadingMorePlaylists, onClick = ::loadNextPlaylistPage),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                  ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(34.dp))
+                    CarText(
+                      stringResource(if (loadingMorePlaylists) R.string.car_shell_loading else R.string.car_shell_load_more),
+                      15,
+                      muted = true,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Zone 3: Multi-platform Hot Songs (Clean 2-column grid, zero platform names, supports long-press play next)
+      if (discover.hotTracks.isNotEmpty()) {
+        item {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              CarText(stringResource(R.string.car_discover_hot_songs), 21, bold = true, modifier = Modifier.weight(1f))
+              CarPill(stringResource(R.string.car_shell_all), true) {
+                player.playTrack(discover.hotTracks.first(), discover.hotTracks)
+              }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              discover.hotTracks.chunked(2).forEach { pair ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                  pair.forEach { song ->
+                    Box(Modifier.weight(1f)) {
+                      CarTrackRow(song, song.id == state.currentTrack?.id, song.id in favorites) {
+                        player.playTrack(song, discover.hotTracks)
+                      }
+                    }
+                  }
+                  if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Zone 4: Curated Multi-platform Charts (Clean gradient cards)
+      if (discover.boards.isNotEmpty()) {
+        item {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            CarText(stringResource(R.string.car_shell_charts), 21, bold = true)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+              items(discover.boards.size, key = { idx ->
+                val b = discover.boards[idx]
+                "${b.source}|${b.bangId}"
+              }) { idx ->
+                val board = discover.boards[idx]
+                val tint = CHART_CARD_TINTS[idx % CHART_CARD_TINTS.size]
+                Row(
+                  Modifier
+                    .width(196.dp)
+                    .height(78.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Brush.linearGradient(listOf(tint.copy(.42f), tint.copy(.14f))))
+                    .clickable {
+                      detailTitle = board.name
+                      detailSource = board.source
+                      detailId = board.bangId
+                      detailIsChart = true
+                    }
+                    .padding(horizontal = 18.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  CarText(board.name, 17, bold = true, modifier = Modifier.weight(1f))
+                  Icon(Icons.Rounded.PlayArrow, null, Modifier.size(24.dp), tint = carInk().copy(.82f))
+                }
+              }
+            }
           }
         }
       }
@@ -166,9 +406,167 @@ internal fun CarDiscover(
 }
 
 @Composable
+internal fun CarOnlineDetailView(
+  title: String,
+  source: String,
+  id: String,
+  isChart: Boolean,
+  currentTrackId: String?,
+  favorites: Set<String>,
+  onBack: () -> Unit,
+) {
+  val cache = AppGraph.browseCacheRepository
+  val scope = rememberCoroutineScope()
+  var tracks by remember(source, id, isChart) { mutableStateOf<List<MusicTrack>>(emptyList()) }
+  var page by remember(source, id, isChart) { mutableIntStateOf(1) }
+  var hasMore by remember(source, id, isChart) { mutableStateOf(false) }
+  var loading by remember(source, id, isChart) { mutableStateOf(true) }
+  var loadingMore by remember(source, id, isChart) { mutableStateOf(false) }
+  var failed by remember(source, id, isChart) { mutableStateOf(false) }
+  var retry by remember { mutableIntStateOf(0) }
+
+  LaunchedEffect(source, id, isChart, retry) {
+    loading = true
+    failed = false
+    val cached = runCatching {
+      if (isChart) cache.readCachedLeaderboardDetail(source, id)?.data?.list
+      else cache.readCachedSongListDetail(source, id)?.data?.list
+    }.getOrNull().orEmpty()
+    if (cached.isNotEmpty()) tracks = cached
+    try {
+      if (isChart) {
+        val res = cache.fetchLeaderboardDetailPage(source, id, page = 1)
+        tracks = res.data.list
+        page = res.data.page
+        hasMore = res.hasMore
+      } else {
+        val res = cache.fetchSongListDetailPage(source, id, page = 1)
+        tracks = res.data.list
+        page = res.data.page
+        hasMore = res.hasMore
+      }
+      loading = false
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: Exception) {
+      loading = false
+      failed = true
+    }
+  }
+
+  Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+      CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp, onClick = onBack)
+      CarText(title, 26, bold = true, modifier = Modifier.weight(1f))
+      if (tracks.isNotEmpty()) {
+        CarPill(stringResource(R.string.car_shell_all), true) {
+          AppGraph.playbackManager.playTrack(tracks.first(), tracks)
+        }
+      }
+    }
+    if (loading && tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (failed) {
+      val msg = if (tracks.isEmpty()) R.string.car_shell_failed else R.string.car_shell_offline
+      CarPill(stringResource(msg), false) { retry++ }
+    }
+    if (tracks.isEmpty() && !loading && !failed) {
+      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        CarText(stringResource(R.string.car_shell_empty), 20, muted = true)
+      }
+    } else if (tracks.isNotEmpty()) {
+      LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+        items(tracks, key = { "${it.source}|${it.id}" }) { song ->
+          CarTrackRow(song, song.id == currentTrackId, song.id in favorites) {
+            AppGraph.playbackManager.playTrack(song, tracks)
+          }
+        }
+        if (hasMore) {
+          item(key = "detail_load_more") {
+            Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+              CarPill(
+                label = stringResource(if (loadingMore) R.string.car_shell_loading else R.string.car_shell_load_more),
+                selected = false,
+                enabled = !loadingMore,
+              ) {
+                loadingMore = true
+                val nextPage = page + 1
+                scope.launch {
+                  try {
+                    if (isChart) {
+                      val res = cache.fetchLeaderboardDetailPage(source, id, page = nextPage)
+                      tracks = res.data.list
+                      page = res.data.page
+                      hasMore = res.hasMore
+                    } else {
+                      val res = cache.fetchSongListDetailPage(source, id, page = nextPage)
+                      tracks = res.data.list
+                      page = res.data.page
+                      hasMore = res.hasMore
+                    }
+                  } catch (ce: CancellationException) {
+                    throw ce
+                  } catch (_: Exception) {
+                    failed = true
+                  } finally {
+                    loadingMore = false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ShortcutRow(
+  state: PlaybackUiState,
+  liked: List<MusicTrack>,
+  recent: List<MusicTrack>,
+  status: UserApiStatus,
+  player: com.startips.xmusic.playback.PlaybackManager,
+) {
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    Shortcut(
+      R.string.car_shell_resume,
+      state.currentTrack?.name ?: recent.firstOrNull()?.name.orEmpty(),
+      Color(0xFF3596AF),
+      enabled = state.currentTrack != null || recent.isNotEmpty(),
+    ) {
+      if (state.currentTrack == null) recent.firstOrNull()?.let { player.playTrack(it, recent) }
+      else if (!state.isPlaying) player.togglePlayPause()
+    }
+    Shortcut(
+      R.string.car_shell_radio,
+      state.privateRadioError.orEmpty(),
+      Color(0xFF7263BF),
+      enabled = !state.privateRadioLoading && status is UserApiStatus.Ready,
+    ) { player.togglePrivateRadio() }
+    Shortcut(
+      R.string.car_shell_favorites,
+      trackCountLabel(liked.size),
+      Color(0xFFCA5570),
+      enabled = liked.isNotEmpty(),
+    ) { liked.firstOrNull()?.let { player.playTrack(it, liked) } }
+  }
+}
+
+@Composable
+private fun PlaylistCard(entry: SongListItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
+  Column(modifier.clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f)) {
+      CarArt(entry.img, maxWidth)
+    }
+    CarText(entry.name, 15, bold = true)
+  }
+}
+
+@Composable
 private fun RowScope.Shortcut(label: Int, subtitle: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
   Row(
-    Modifier.weight(1f).height(86.dp).clip(RoundedCornerShape(22.dp))
+    Modifier.weight(1f).height(82.dp).clip(RoundedCornerShape(22.dp))
       .background(Brush.linearGradient(listOf(color.copy(.43f), color.copy(.13f))))
       .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp),
     verticalAlignment = Alignment.CenterVertically,
@@ -177,6 +575,6 @@ private fun RowScope.Shortcut(label: Int, subtitle: String, color: Color, enable
       CarText(stringResource(label), 19, bold = true, muted = !enabled)
       if (subtitle.isNotBlank()) CarText(subtitle, 15, muted = true)
     }
-    if (enabled) Icon(Icons.Rounded.PlayArrow, null, Modifier.size(32.dp))
+    if (enabled) Icon(Icons.Rounded.PlayArrow, null, Modifier.size(30.dp))
   }
 }

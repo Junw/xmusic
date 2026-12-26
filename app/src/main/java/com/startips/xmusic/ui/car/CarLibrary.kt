@@ -30,13 +30,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
-import com.startips.xmusic.data.car.CarResults
-import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.playback.PlaybackUiState
 import com.startips.xmusic.ui.components.m3e.LocalXmusicSnackbar
-import kotlinx.coroutines.delay
 
 @Composable
 internal fun trackCountLabel(count: Int) = pluralStringResource(R.plurals.car_shell_tracks, count, count)
@@ -233,43 +230,4 @@ internal fun musicSources(): List<String> {
   val supported = (status as? UserApiStatus.Ready)?.sources?.filterValues { "musicUrl" in it.actions }?.keys.orEmpty()
   val ordered = AppGraph.musicSdkRegistry.orderedSources
   return ordered.filter { it in supported }.ifEmpty { ordered }
-}
-
-@Composable
-internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, close: () -> Unit) {
-  BackHandler(onBack = close)
-  var query by rememberSaveable { mutableStateOf("") }
-  val sources = musicSources()
-  Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-    CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = close)
-    OutlinedTextField(
-      value = query, onValueChange = { query = it }, singleLine = true,
-      placeholder = { Text(stringResource(R.string.car_shell_search)) },
-      modifier = Modifier.weight(1f), shape = CircleShape,
-    )
-  }
-  val keyword = query.trim()
-  if (keyword.isEmpty()) return
-  key(keyword, sources) {
-    val repo = AppGraph.playlistRepository
-    val result by produceState(initialValue = CarResults(pending = sources.size)) {
-      delay(300)
-      val local = (repo.localTracks.value + repo.downloadedTracks.value + repo.favoriteTracks.value)
-        .filter { it.name.contains(keyword, true) || it.singer.contains(keyword, true) }.distinctBy { it.id }
-      val localIds = local.mapTo(HashSet()) { it.id }
-      searchCarMusic(sources) { source ->
-        AppGraph.musicSdkRegistry.get(source)?.searchMusic(keyword, 1, 24)?.list.orEmpty()
-      }.collect { batch ->
-        value = batch.copy(tracks = local + batch.tracks.filterNot { it.id in localIds })
-      }
-    }
-    if (result.pending > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (result.failures > 0 && result.tracks.isNotEmpty()) CarText(stringResource(R.string.car_shell_partial), 15, muted = true)
-    val empty = when {
-      result.pending > 0 -> R.string.car_shell_loading
-      result.failures > 0 -> R.string.car_shell_partial
-      else -> R.string.car_shell_no_match
-    }
-    CarTracks(result.tracks, state.currentTrack?.id, favorites, empty)
-  }
 }

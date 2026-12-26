@@ -1,0 +1,545 @@
+package com.startips.xmusic.ui.car
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.startips.xmusic.R
+import com.startips.xmusic.core.AppGraph
+import com.startips.xmusic.data.car.CarAlbumGroup
+import com.startips.xmusic.data.car.CarArtistGroup
+import com.startips.xmusic.data.car.CarPlaylistResults
+import com.startips.xmusic.data.car.CarResults
+import com.startips.xmusic.data.car.groupTracksByAlbum
+import com.startips.xmusic.data.car.groupTracksByArtist
+import com.startips.xmusic.data.car.sameRecording
+import com.startips.xmusic.data.car.searchCarMusic
+import com.startips.xmusic.data.car.searchCarPlaylists
+import com.startips.xmusic.data.musicsdk.common.MusicTrack
+import com.startips.xmusic.data.musicsdk.common.SongListItem
+import com.startips.xmusic.playback.PlaybackUiState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private enum class CarSearchTab(val labelRes: Int) {
+  Songs(R.string.car_search_tab_songs),
+  Playlists(R.string.car_search_tab_playlists),
+  Artists(R.string.car_search_tab_artists),
+  Albums(R.string.car_search_tab_albums),
+}
+
+@Composable
+internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, close: () -> Unit) {
+  var query by rememberSaveable { mutableStateOf("") }
+  var submitted by rememberSaveable { mutableStateOf("") }
+  var activeTab by rememberSaveable { mutableStateOf(CarSearchTab.Songs) }
+  var openedPlaylist by remember { mutableStateOf<SongListItem?>(null) }
+  var openedArtist by remember { mutableStateOf<CarArtistGroup?>(null) }
+  var openedAlbum by remember { mutableStateOf<CarAlbumGroup?>(null) }
+  val sources = musicSources()
+  val history by AppGraph.searchHistoryRepository.history.collectAsStateWithLifecycle()
+
+  fun commitSearch(raw: String) {
+    val clean = raw.trim()
+    query = clean
+    submitted = clean
+    openedPlaylist = null
+    openedArtist = null
+    openedAlbum = null
+    if (clean.isNotEmpty()) {
+      runCatching { AppGraph.searchHistoryRepository.add(clean) }
+    }
+  }
+
+  // Drill-down views inside search
+  val pl = openedPlaylist
+  if (pl != null) {
+    BackHandler { openedPlaylist = null }
+    CarOnlineDetailView(
+      title = pl.name,
+      source = pl.source,
+      id = pl.id,
+      isChart = false,
+      currentTrackId = state.currentTrack?.id,
+      favorites = favorites,
+      onBack = { openedPlaylist = null },
+    )
+    return
+  }
+
+  val artist = openedArtist
+  if (artist != null) {
+    BackHandler { openedArtist = null }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+        CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp) { openedArtist = null }
+        CarText(artist.name, 26, bold = true, modifier = Modifier.weight(1f))
+        if (artist.tracks.isNotEmpty()) {
+          CarPill(stringResource(R.string.car_shell_all), true) {
+            AppGraph.playbackManager.playTrack(artist.tracks.first(), artist.tracks)
+          }
+        }
+      }
+      CarTracks(artist.tracks, state.currentTrack?.id, favorites)
+    }
+    return
+  }
+
+  val album = openedAlbum
+  if (album != null) {
+    BackHandler { openedAlbum = null }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+        CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp) { openedAlbum = null }
+        Column(Modifier.weight(1f)) {
+          CarText(album.name, 24, bold = true)
+          if (album.artist.isNotBlank()) CarText(album.artist, 15, muted = true)
+        }
+        if (album.tracks.isNotEmpty()) {
+          CarPill(stringResource(R.string.car_shell_all), true) {
+            AppGraph.playbackManager.playTrack(album.tracks.first(), album.tracks)
+          }
+        }
+      }
+      CarTracks(album.tracks, state.currentTrack?.id, favorites)
+    }
+    return
+  }
+
+  BackHandler(onBack = close)
+
+  // Auto-submit slightly after user stops typing for hands-free car convenience
+  LaunchedEffect(query) {
+    val clean = query.trim()
+    if (clean.isEmpty()) {
+      submitted = ""
+    } else if (clean != submitted) {
+      delay(420)
+      commitSearch(clean)
+    }
+  }
+
+  // Live search tips while typing
+  val tips by produceState<List<String>>(emptyList(), query) {
+    val clean = query.trim()
+    if (clean.isEmpty()) {
+      value = emptyList()
+      return@produceState
+    }
+    delay(220)
+    value = runCatching { AppGraph.musicSdkRegistry.getSearchTips(clean) }.getOrDefault(emptyList()).take(8)
+  }
+
+  // Hot search words for empty state
+  val hotWords by produceState<List<String>>(emptyList()) {
+    val cached = AppGraph.browseCacheRepository.peekHotSearch("wy")?.value.orEmpty()
+    if (cached.isNotEmpty()) value = cached
+    val fetched = runCatching { AppGraph.browseCacheRepository.fetchHotSearch("wy") }.getOrDefault(emptyList())
+    if (fetched.isNotEmpty()) value = fetched
+  }
+
+  Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Search input row
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp, onClick = close)
+      OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        singleLine = true,
+        placeholder = { Text(stringResource(R.string.car_search_placeholder)) },
+        trailingIcon = if (query.isNotEmpty()) {
+          {
+            CarAction(Icons.Rounded.Close, R.string.car_shell_close, 44.dp) {
+              query = ""
+              submitted = ""
+            }
+          }
+        } else null,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { commitSearch(query) }),
+        modifier = Modifier.weight(1f),
+        shape = CircleShape,
+      )
+    }
+
+    // Search tips horizontal strip when typing
+    if (tips.isNotEmpty() && query.trim() != submitted) {
+      Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        tips.forEach { tip ->
+          CarPill(tip, false) { commitSearch(tip) }
+        }
+      }
+    }
+
+    val keyword = submitted.trim()
+    if (keyword.isEmpty()) {
+      // Empty state: History + Hot search keywords
+      LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        if (history.isNotEmpty()) {
+          item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                CarText(stringResource(R.string.car_search_history), 20, bold = true, modifier = Modifier.weight(1f))
+                Row(
+                  Modifier.clip(CircleShape).clickable { AppGraph.searchHistoryRepository.clear() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(18.dp), tint = carInk().copy(.65f))
+                  CarText(stringResource(R.string.car_search_clear), 15, muted = true)
+                }
+              }
+              FlowPillGrid(history.take(12)) { commitSearch(it) }
+            }
+          }
+        }
+        if (hotWords.isNotEmpty()) {
+          item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              CarText(stringResource(R.string.car_search_hot), 20, bold = true)
+              FlowPillGrid(hotWords.take(18)) { commitSearch(it) }
+            }
+          }
+        }
+      }
+      return@Column
+    }
+
+    // 4 Sub-tabs: 歌曲 | 歌单 | 歌手 | 专辑
+    Row(
+      Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      CarSearchTab.entries.forEach { tab ->
+        CarPill(stringResource(tab.labelRes), activeTab == tab) { activeTab = tab }
+      }
+    }
+
+    // Shared incremental track search + pagination (serves Songs, Artists, and Albums)
+    val scope = rememberCoroutineScope()
+    var songPage by remember(keyword, sources) { mutableIntStateOf(1) }
+    var extraSongs by remember(keyword, sources) { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var loadingMoreSongs by remember(keyword, sources) { mutableStateOf(false) }
+    var hasMoreSongs by remember(keyword, sources) { mutableStateOf(true) }
+
+    val baseSongResult by produceState(initialValue = CarResults(pending = sources.size), keyword, sources) {
+      val repo = AppGraph.playlistRepository
+      val local = (repo.localTracks.value + repo.downloadedTracks.value + repo.favoriteTracks.value)
+        .filter { it.name.contains(keyword, true) || it.singer.contains(keyword, true) || it.albumName.contains(keyword, true) }
+        .distinctBy { it.id }
+      val localIds = local.mapTo(HashSet()) { it.id }
+      searchCarMusic(sources) { source ->
+        AppGraph.musicSdkRegistry.get(source)?.searchMusic(keyword, 1, 24)?.list.orEmpty()
+      }.collect { batch ->
+        value = batch.copy(tracks = local + batch.tracks.filterNot { it.id in localIds })
+      }
+    }
+
+    val allSongs = remember(baseSongResult.tracks, extraSongs) {
+      if (extraSongs.isEmpty()) baseSongResult.tracks
+      else {
+        val merged = baseSongResult.tracks.toMutableList()
+        for (t in extraSongs) {
+          if (merged.none { sameRecording(it, t) }) merged.add(t)
+        }
+        merged
+      }
+    }
+
+    // Native multi-source playlist search + pagination (runs lazily when Playlists tab is active)
+    var playlistPage by remember(keyword, sources) { mutableIntStateOf(1) }
+    var extraPlaylists by remember(keyword, sources) { mutableStateOf<List<SongListItem>>(emptyList()) }
+    var loadingMorePlaylists by remember(keyword, sources) { mutableStateOf(false) }
+    var hasMorePlaylists by remember(keyword, sources) { mutableStateOf(true) }
+
+    val basePlaylistResult by produceState(
+      initialValue = CarPlaylistResults(pending = sources.size),
+      keyword, sources, activeTab == CarSearchTab.Playlists,
+    ) {
+      if (activeTab != CarSearchTab.Playlists) return@produceState
+      searchCarPlaylists(sources) { source ->
+        AppGraph.musicSdkRegistry.get(source)?.searchSongLists(keyword, 1, 16)?.list.orEmpty()
+      }.collect { value = it }
+    }
+
+    val allPlaylists = remember(basePlaylistResult.playlists, extraPlaylists) {
+      if (extraPlaylists.isEmpty()) basePlaylistResult.playlists
+      else {
+        val seen = basePlaylistResult.playlists.mapTo(HashSet()) { "${it.source}|${it.id}" }
+        basePlaylistResult.playlists + extraPlaylists.filter { seen.add("${it.source}|${it.id}") }
+      }
+    }
+
+    when (activeTab) {
+      CarSearchTab.Songs -> {
+        if (baseSongResult.pending > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (baseSongResult.failures > 0 && allSongs.isNotEmpty()) {
+          CarText(stringResource(R.string.car_shell_partial), 14, muted = true)
+        }
+        val empty = when {
+          baseSongResult.pending > 0 -> R.string.car_shell_loading
+          baseSongResult.failures > 0 -> R.string.car_shell_partial
+          else -> R.string.car_shell_no_match
+        }
+        if (allSongs.isEmpty()) {
+          Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            CarText(stringResource(empty), 20, muted = true)
+          }
+        } else {
+          LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            items(allSongs, key = { "${it.source}|${it.id}" }) { track ->
+              CarTrackRow(track, track.id == state.currentTrack?.id, track.id in favorites) {
+                AppGraph.playbackManager.playTrack(track, allSongs)
+              }
+            }
+            if (hasMoreSongs && baseSongResult.pending == 0) {
+              item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                  CarPill(
+                    label = stringResource(if (loadingMoreSongs) R.string.car_shell_loading else R.string.car_shell_load_more),
+                    selected = false,
+                    enabled = !loadingMoreSongs,
+                  ) {
+                    loadingMoreSongs = true
+                    val nextPage = songPage + 1
+                    scope.launch {
+                      val added = fetchMoreTracks(sources, keyword, nextPage)
+                      if (added.isEmpty()) {
+                        hasMoreSongs = false
+                      } else {
+                        songPage = nextPage
+                        extraSongs = extraSongs + added
+                      }
+                      loadingMoreSongs = false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      CarSearchTab.Playlists -> {
+        if (basePlaylistResult.pending > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (allPlaylists.isEmpty()) {
+          Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val emptyRes = if (basePlaylistResult.pending > 0) R.string.car_shell_loading else R.string.car_shell_no_match
+            CarText(stringResource(emptyRes), 20, muted = true)
+          }
+        } else {
+          LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(allPlaylists.chunked(2)) { pair ->
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                pair.forEach { item ->
+                  Row(
+                    Modifier
+                      .weight(1f)
+                      .height(92.dp)
+                      .clip(RoundedCornerShape(18.dp))
+                      .background(carInk().copy(.07f))
+                      .clickable { openedPlaylist = item }
+                      .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                  ) {
+                    CarArt(item.img, 68.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                      CarText(item.name, 18, bold = true)
+                      val sub = buildList {
+                        if (item.author.isNotBlank()) add(item.author)
+                        if (item.total > 0) add(trackCountLabel(item.total))
+                        else if (!item.playCount.isNullOrBlank()) add(item.playCount)
+                      }.joinToString(" · ")
+                      if (sub.isNotBlank()) CarText(sub, 14, muted = true)
+                    }
+                  }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+              }
+            }
+            if (hasMorePlaylists && basePlaylistResult.pending == 0) {
+              item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                  CarPill(
+                    label = stringResource(if (loadingMorePlaylists) R.string.car_shell_loading else R.string.car_shell_load_more),
+                    selected = false,
+                    enabled = !loadingMorePlaylists,
+                  ) {
+                    loadingMorePlaylists = true
+                    val nextPage = playlistPage + 1
+                    scope.launch {
+                      val added = fetchMorePlaylists(sources, keyword, nextPage)
+                      if (added.isEmpty()) {
+                        hasMorePlaylists = false
+                      } else {
+                        playlistPage = nextPage
+                        extraPlaylists = extraPlaylists + added
+                      }
+                      loadingMorePlaylists = false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      CarSearchTab.Artists -> {
+        if (baseSongResult.pending > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val artists = remember(allSongs, keyword) { groupTracksByArtist(allSongs, keyword) }
+        if (artists.isEmpty()) {
+          Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val emptyRes = if (baseSongResult.pending > 0) R.string.car_shell_loading else R.string.car_shell_no_match
+            CarText(stringResource(emptyRes), 20, muted = true)
+          }
+        } else {
+          LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(artists.chunked(2)) { pair ->
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                pair.forEach { group ->
+                  Row(
+                    Modifier
+                      .weight(1f)
+                      .height(86.dp)
+                      .clip(RoundedCornerShape(20.dp))
+                      .background(carInk().copy(.07f))
+                      .clickable { openedArtist = group }
+                      .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                  ) {
+                    Box(Modifier.size(60.dp).clip(CircleShape)) { CarArt(group.coverUrl, 60.dp) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                      CarText(group.name, 19, bold = true)
+                      CarText(trackCountLabel(group.tracks.size), 14, muted = true)
+                    }
+                  }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+              }
+            }
+          }
+        }
+      }
+
+      CarSearchTab.Albums -> {
+        if (baseSongResult.pending > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val albums = remember(allSongs, keyword) { groupTracksByAlbum(allSongs, keyword) }
+        if (albums.isEmpty()) {
+          Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val emptyRes = if (baseSongResult.pending > 0) R.string.car_shell_loading else R.string.car_shell_no_match
+            CarText(stringResource(emptyRes), 20, muted = true)
+          }
+        } else {
+          LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(albums.chunked(2)) { pair ->
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                pair.forEach { group ->
+                  Row(
+                    Modifier
+                      .weight(1f)
+                      .height(88.dp)
+                      .clip(RoundedCornerShape(18.dp))
+                      .background(carInk().copy(.07f))
+                      .clickable { openedAlbum = group }
+                      .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                  ) {
+                    CarArt(group.coverUrl, 64.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                      CarText(group.name, 18, bold = true)
+                      val sub = listOf(group.artist, trackCountLabel(group.tracks.size))
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                      CarText(sub, 14, muted = true)
+                    }
+                  }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FlowPillGrid(items: List<String>, onClick: (String) -> Unit) {
+  FlowRow(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    items.forEach { word ->
+      CarPill(word, false) { onClick(word) }
+    }
+  }
+}
+
+private suspend fun fetchMoreTracks(sources: List<String>, keyword: String, page: Int): List<MusicTrack> =
+  coroutineScope {
+    sources.distinct().take(4).map { src ->
+      async {
+        try {
+          AppGraph.musicSdkRegistry.get(src)?.searchMusic(keyword, page, 20)?.list.orEmpty()
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (_: Exception) {
+          emptyList()
+        }
+      }
+    }.awaitAll().flatten()
+  }
+
+private suspend fun fetchMorePlaylists(sources: List<String>, keyword: String, page: Int): List<SongListItem> =
+  coroutineScope {
+    sources.distinct().take(4).map { src ->
+      async {
+        try {
+          AppGraph.musicSdkRegistry.get(src)?.searchSongLists(keyword, page, 16)?.list.orEmpty()
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (_: Exception) {
+          emptyList()
+        }
+      }
+    }.awaitAll().flatten()
+  }
