@@ -371,7 +371,7 @@ fun PlayDetailOverlay(
 
     val timerActive by remember {
       AppGraph.playbackManager.sleepTimerRemainingSec.map { it != null }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = AppGraph.playbackManager.sleepTimerRemainingSec.value != null)
+    }.collectAsStateWithLifecycle(initialValue = false)
     val artworkActive = state.isPlaying || state.isLoadingUrl || state.isSwitchingQuality
     val fallbackSource = state.resolvedSource?.takeIf {
       track != null && it.isNotBlank() && it != track.source

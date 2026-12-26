@@ -1455,7 +1455,8 @@ private fun FloatingPlayerBar(
       }
 
       AnimatedContent(
-        targetState = track?.id,
+        targetState = track,
+        contentKey = { it?.id },
         transitionSpec = {
           if (barReducedMotion) {
             fadeIn(tween(120)) togetherWith fadeOut(tween(100))
@@ -1465,7 +1466,7 @@ private fun FloatingPlayerBar(
           }
         },
         label = "miniCoverMorph",
-      ) { _ ->
+      ) { coverTrack ->
         Box(
           modifier = Modifier
             .size(if (isCarDriverBar) 50.dp else 44.dp)
@@ -1478,10 +1479,10 @@ private fun FloatingPlayerBar(
             contentDescription = null,
             tint = scheme.onPrimaryContainer,
           )
-          if (!track?.img.isNullOrBlank()) {
+          if (!coverTrack?.img.isNullOrBlank()) {
             AsyncImage(
-              model = track?.img,
-              contentDescription = track?.name,
+              model = coverTrack?.img,
+              contentDescription = coverTrack?.name,
               contentScale = ContentScale.Crop,
               modifier = Modifier.matchParentSize(),
             )
