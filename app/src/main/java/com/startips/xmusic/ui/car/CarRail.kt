@@ -78,13 +78,12 @@ private class RailController(private val scope: CoroutineScope, tab: CarTab, pri
     if (job?.isActive == true) return
     job = scope.launch {
       var last = 0L
-      while (true) {
+      while (!frame.settled(target, held, tilt)) {
         val now = withFrameNanos { it }
+        if (last != 0L && now <= last) continue
         val seconds = if (last == 0L) 1f / 60 else (now - last) / 1_000_000_000f
         last = now
-        val next = frame.step(target, held, dragging, tilt, seconds)
-        if (next == frame) break
-        frame = next
+        frame = frame.step(target, held, dragging, tilt, seconds)
       }
     }
   }

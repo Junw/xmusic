@@ -6,6 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RailMotionTest {
+  @Test fun identicalSamplesDuringQuickReversalCannotEndAnimation() {
+    var f = RailFrame(2f)
+    repeat(6) { f = f.step(1f, false, false, 0f, 1f / 60) }
+    repeat(7) { f = f.step(0f, false, false, 0f, 1f / 60) }
+    val duplicate = f.step(0f, false, false, 0f, 0f)
+    assertEquals(f, duplicate)
+    assertTrue(!duplicate.settled(0f, false, 0f))
+    repeat(60) { f = f.step(0f, false, false, 0f, 1f / 60) }
+    assertTrue(f.settled(0f, false, 0f))
+    assertTrue(!f.settled(0f, true, 0f))
+  }
+
   @Test fun pressWithoutMovingLiftsThenSettlesToMatte() {
     var f = RailFrame(1f)
     repeat(60) { f = f.step(1f, true, false, .4f, 1f / 60) }

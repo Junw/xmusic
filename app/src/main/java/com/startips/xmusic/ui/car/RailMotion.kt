@@ -11,6 +11,12 @@ internal data class RailFrame(
   val stretch: Float = 0f,
   val light: Float = 0f,
 ) {
+  // Two frame callbacks can share a timestamp. Identical samples do not
+  // imply that the lens is at rest. Only step's snapped endpoint is final.
+  fun settled(target: Float, held: Boolean, tilt: Float): Boolean =
+    position == target && velocity == 0f && stretch == 0f && light == tilt &&
+      lift == (if (held) 1f else 0f)
+
   fun step(target: Float, held: Boolean, dragging: Boolean, tilt: Float, seconds: Float): RailFrame {
     // Tab content may block one frame on first composition. Preserve visible motion
     // through a missed frame instead of teleporting the lens to its destination.
