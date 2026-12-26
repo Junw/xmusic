@@ -1,0 +1,57 @@
+name: Android preview
+
+on:
+  push:
+    branches: ['feature/car-8295']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    if: github.repository == 'Junw/xmusic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Build and test the preview
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug \
+            "-PMYAPP_VERSION_SUFFIX=${GITHUB_SHA:0:8}" --no-daemon --stacktrace
+      - name: Check and package ARM64 APK
+        run: |
+          mkdir preview
+          cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk preview/Xmusic-Dev.apk
+          cd preview
+          unzip -Z1 Xmusic-Dev.apk | grep '^lib/arm64-v8a/.*\.so$'
+          sha256sum Xmusic-Dev.apk | tee SHA256SUMS
+          echo "$GITHUB_SHA" > commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xmusic-preview-${{ github.sha }}
+          path: preview/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Run Android lint
+        run: ./gradlew :app:lintDebug --no-daemon
+      - name: Save test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-reports-${{ github.run_id }}
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.*
+          if-no-files-found: warn
+          retention-days: 14
