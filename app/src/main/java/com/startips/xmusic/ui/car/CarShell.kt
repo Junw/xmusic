@@ -93,27 +93,21 @@ internal fun CarShell(
     )
   }
   CompositionLocalProvider(LocalContentColor provides ink) {
-    BoxWithConstraints(
-      Modifier.fillMaxSize().drawWithCache {
-        fun glow(color: Color, x: Float, y: Float, radius: Float) = Brush.radialGradient(
-          listOf(color, Color.Transparent), Offset(size.width * x, size.height * y), size.width * radius,
-        )
-        val warm = glow(accent.copy(if (dark) .46f else .24f), .29f, .25f, .30f)
-        val blue = glow(Color(0xFF367BC6).copy(if (dark) .36f else .20f), .48f, .78f, .45f)
-        val teal = glow(Color(0xFF218E9B).copy(if (dark) .42f else .19f), .04f, .68f, .32f)
-        onDrawBehind {
-          drawRect(if (dark) Color(0xFF090D14) else Color(0xFFE7EFF8))
-          drawRect(warm)
-          drawRect(blue)
-          drawRect(teal)
-        }
-      }.windowInsetsPadding(WindowInsets.safeDrawing),
-    ) {
-      val wide = maxWidth >= 1100.dp && maxHeight >= 560.dp
-      val compact = maxWidth < 800.dp || maxHeight < 420.dp
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+      val backdrop = remember(constraints.maxWidth, constraints.maxHeight, dark, accent) {
+        CarBackdrop(constraints.maxWidth, constraints.maxHeight, dark, accent)
+      }
+      Spacer(Modifier.matchParentSize().drawWithCache { onDrawBehind { backdrop.paint(this) } })
+      val insets = WindowInsets.safeDrawing.asPaddingValues()
+      val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
+      val width = maxWidth - insets.calculateLeftPadding(direction) - insets.calculateRightPadding(direction)
+      val height = maxHeight - insets.calculateTopPadding() - insets.calculateBottomPadding()
+      val wide = width >= 1100.dp && height >= 560.dp
+      val compact = width < 800.dp || height < 420.dp
       val space = if (wide) 24.dp else 10.dp
-      Row(Modifier.fillMaxSize().padding(space), horizontalArrangement = Arrangement.spacedBy(space)) {
-        if (!focus || compact) CarRail(tab, reduced, ::select, settingsAction)
+      Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space),
+        horizontalArrangement = Arrangement.spacedBy(space)) {
+        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, settingsAction)
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           val now = tab == CarTab.Now
           val fraction = if (wide) .44f else .51f
