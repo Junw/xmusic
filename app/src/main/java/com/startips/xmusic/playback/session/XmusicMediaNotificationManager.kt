@@ -22,6 +22,7 @@ import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
 import androidx.media3.common.util.UnstableApi
+import com.startips.xmusic.BuildConfig
 import com.startips.xmusic.R
 import com.startips.xmusic.playback.artwork.CoverArtworkRepository
 import com.startips.xmusic.playback.XmusicPlaybackService
@@ -67,10 +68,10 @@ class XmusicMediaNotificationManager(
 ) {
   companion object {
     const val NOTIFICATION_ID = 1
-    const val CHANNEL_ID = "com.startips.xmusic.playback"
+    const val CHANNEL_ID = "com.junw.xmusic.playback"
     const val ACTION_TOGGLE_FAVORITE = "xmusic_toggle_favorite"
     const val ACTION_SLOT_SPACER = "xmusic_slot_spacer"
-    private const val ACTION_WIDGET_STATE_CHANGED = "com.startips.xmusic.WIDGET_STATE_CHANGED"
+    private val ACTION_WIDGET_STATE_CHANGED = "${BuildConfig.APPLICATION_ID}.WIDGET_STATE_CHANGED"
     private const val METADATA_KEY_LYRICS = "android.media.metadata.LYRICS"
 
     internal fun isXiaomiHyperOsDevice(

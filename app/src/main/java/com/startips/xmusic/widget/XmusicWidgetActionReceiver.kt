@@ -5,11 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import com.startips.xmusic.BuildConfig
 import com.startips.xmusic.MainActivity
 
 class XmusicWidgetActionReceiver : BroadcastReceiver() {
   companion object {
-    private const val ACTION_STATE_CHANGED = "com.startips.xmusic.WIDGET_STATE_CHANGED"
+    private val ACTION_STATE_CHANGED = "${BuildConfig.APPLICATION_ID}.WIDGET_STATE_CHANGED"
     private const val MUSIC_SERVICE_CLASS = "com.startips.xmusic.playback.XmusicPlaybackService"
   }
 

@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Looper
 import android.widget.RemoteViews
 import androidx.media3.common.util.UnstableApi
+import com.startips.xmusic.BuildConfig
 import com.startips.xmusic.MainActivity
 import com.startips.xmusic.R
 import com.startips.xmusic.playback.XmusicPlaybackService
@@ -29,10 +30,10 @@ import kotlin.math.roundToInt
 
 object XmusicWidgetUpdater {
   const val PREFS_NAME = "xmusic_widget_state"
-  const val ACTION_PLAY_PAUSE = "com.startips.xmusic.WIDGET_ACTION_PLAY_PAUSE"
-  const val ACTION_PREV = "com.startips.xmusic.WIDGET_ACTION_PREV"
-  const val ACTION_NEXT = "com.startips.xmusic.WIDGET_ACTION_NEXT"
-  const val ACTION_FAVORITE = "com.startips.xmusic.WIDGET_ACTION_FAVORITE"
+  val ACTION_PLAY_PAUSE = "${BuildConfig.APPLICATION_ID}.WIDGET_ACTION_PLAY_PAUSE"
+  val ACTION_PREV = "${BuildConfig.APPLICATION_ID}.WIDGET_ACTION_PREV"
+  val ACTION_NEXT = "${BuildConfig.APPLICATION_ID}.WIDGET_ACTION_NEXT"
+  val ACTION_FAVORITE = "${BuildConfig.APPLICATION_ID}.WIDGET_ACTION_FAVORITE"
 
   private const val DEFAULT_ACCENT = 0xFF4DAF7C.toInt()
   private val widgetIoExecutor = Executors.newSingleThreadExecutor { r ->

@@ -120,6 +120,7 @@ private fun Modifier.overflowBleed(bleed: Dp): Modifier = layout { measurable, c
 internal fun CarRail(
   tab: CarTab, reduced: Boolean, backdrop: CarBackdrop,
   onTab: (CarTab) -> Unit, onSettings: () -> Unit,
+  hasUpdate: Boolean = false,
 ) {
   val ink = if (backdrop.dark) Color.White else Color(0xFF0C1017)
   val accent = if (backdrop.dark) Color(0xFF79CAFF) else Color(0xFF005FCA)
@@ -350,7 +351,19 @@ internal fun CarRail(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
           ) {
-            Icon(Icons.Rounded.Settings, null, Modifier.size(if (compactRail) 21.dp else 23.dp), tint = ink)
+            Box {
+              Icon(Icons.Rounded.Settings, null, Modifier.size(if (compactRail) 21.dp else 23.dp), tint = ink)
+              if (hasUpdate) {
+                Canvas(
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 3.dp, y = (-2).dp)
+                    .size(8.dp),
+                ) {
+                  drawCircle(Color(0xFFFF453A))
+                }
+              }
+            }
             Text(
               stringResource(R.string.car_shell_settings),
               color = ink,

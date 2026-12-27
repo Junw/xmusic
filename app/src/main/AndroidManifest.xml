@@ -163,11 +163,11 @@
         android:name=".widget.XmusicWidgetActionReceiver"
         android:exported="false">
         <intent-filter>
-          <action android:name="com.startips.xmusic.WIDGET_STATE_CHANGED" />
-          <action android:name="com.startips.xmusic.WIDGET_ACTION_PLAY_PAUSE" />
-          <action android:name="com.startips.xmusic.WIDGET_ACTION_PREV" />
-          <action android:name="com.startips.xmusic.WIDGET_ACTION_NEXT" />
-          <action android:name="com.startips.xmusic.WIDGET_ACTION_FAVORITE" />
+          <action android:name="${applicationId}.WIDGET_STATE_CHANGED" />
+          <action android:name="${applicationId}.WIDGET_ACTION_PLAY_PAUSE" />
+          <action android:name="${applicationId}.WIDGET_ACTION_PREV" />
+          <action android:name="${applicationId}.WIDGET_ACTION_NEXT" />
+          <action android:name="${applicationId}.WIDGET_ACTION_FAVORITE" />
         </intent-filter>
       </receiver>
 

@@ -9,10 +9,21 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val customVersionCode = project.findProperty("MYAPP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull() ?: 110
 val customVersionName = project.findProperty("MYAPP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "4.2.4"
 val customVersionSuffix = project.findProperty("MYAPP_VERSION_SUFFIX")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+val derivedVersionCode = customVersionName.removePrefix("v").removePrefix("V")
+    .substringBefore('-')
+    .split('.')
+    .let { parts ->
+        val major = parts.getOrNull(0)?.toIntOrNull() ?: 4
+        val minor = parts.getOrNull(1)?.toIntOrNull() ?: 2
+        val patch = parts.getOrNull(2)?.toIntOrNull() ?: 4
+        (major * 10_000 + minor * 100 + patch).coerceAtLeast(110)
+    }
+val customVersionCode = project.findProperty("MYAPP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull() ?: derivedVersionCode
 val fullVersionName = if (customVersionSuffix != null) "$customVersionName-$customVersionSuffix" else customVersionName
+val updateRepo = project.findProperty("XMUSIC_UPDATE_REPO")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "Junw/xmusic"
+val updateBranch = project.findProperty("XMUSIC_UPDATE_BRANCH")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "feature/car-8295"
 val activeAbis = (project.findProperty("xmusicAbis")?.toString()?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
     ?: listOf("arm64-v8a"))
 
@@ -21,11 +32,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.startips.xmusic"
+        applicationId = "com.junw.xmusic"
         minSdk = 26
         targetSdk = 35
         versionCode = customVersionCode
         versionName = fullVersionName
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+        buildConfigField("String", "UPDATE_BRANCH", "\"$updateBranch\"")
     }
 
     compileOptions {
@@ -175,7 +188,8 @@ kotlin {
 }
 
 androidComponents {
-    val devBuildNum = (project.findProperty("MYAPP_DEV_BUILD_NUM")?.toString()?.trim()?.toIntOrNull() ?: 0)
+    val defaultDevSlot = if (customVersionSuffix == null) 99 else 0
+    val devBuildNum = (project.findProperty("MYAPP_DEV_BUILD_NUM")?.toString()?.trim()?.toIntOrNull() ?: defaultDevSlot)
         .coerceIn(0, 99)
     val abiCodeOffsets = mapOf(
         "armeabi-v7a" to 1,

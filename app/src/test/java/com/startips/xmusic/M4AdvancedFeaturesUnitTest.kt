@@ -227,12 +227,38 @@ class M4AdvancedFeaturesUnitTest {
     assertNull(AppUpdateRepository.selectApkDownloadUrl(null, listOf("arm64-v8a")))
 
     assertEquals(
-      "https://github.com/startips/Xmusic/releases/download/v4.0.0/xmusic-v4.0.0-arm64-v8a.apk",
+      "https://github.com/Junw/xmusic/releases/download/v4.0.0/xmusic-v4.0.0-arm64-v8a.apk",
       AppUpdateRepository.fallbackApkUrl("4.0.0"),
     )
     assertEquals(
-      "https://github.com/startips/Xmusic/releases/download/v4.0.0-dev.1/xmusic-v4.0.0-dev.1-arm64-v8a.apk",
+      "https://github.com/Junw/xmusic/releases/download/v4.0.0-dev.1/xmusic-v4.0.0-dev.1-arm64-v8a.apk",
       AppUpdateRepository.fallbackApkUrl("v4.0.0-dev.1"),
+    )
+
+    val digestHex = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0"
+    val assetsWithDigest = JSONArray().apply {
+      put(
+        JSONObject()
+          .put("name", "xmusic-v4.3.0-arm64-v8a.apk")
+          .put("browser_download_url", "https://example.com/xmusic-v4.3.0-arm64-v8a.apk")
+          .put("digest", "sha256:$digestHex"),
+      )
+    }
+    assertEquals(
+      digestHex,
+      AppUpdateRepository.extractExpectedSha256(
+        assets = assetsWithDigest,
+        selectedUrl = "https://example.com/xmusic-v4.3.0-arm64-v8a.apk",
+        releaseNotes = "",
+      ),
+    )
+    assertEquals(
+      digestHex,
+      AppUpdateRepository.extractExpectedSha256(
+        assets = null,
+        selectedUrl = "https://github.com/Junw/xmusic/releases/download/v4.3.0/xmusic-v4.3.0-arm64-v8a.apk",
+        releaseNotes = "### File SHA-256\n```\n${digestHex.uppercase()}  xmusic-v4.3.0-arm64-v8a.apk\n```",
+      ),
     )
 
     val hotfixFirst = JSONArray().apply {

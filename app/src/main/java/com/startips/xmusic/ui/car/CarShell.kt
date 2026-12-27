@@ -55,7 +55,10 @@ internal fun CarShell(
   state: PlaybackUiState,
   favorites: Set<String>,
   settings: AppSettings,
+  hasUpdate: Boolean = false,
+  latestVersion: String = "",
   onSettings: () -> Unit,
+  onUpdate: () -> Unit = {},
 ) {
   var tab by rememberSaveable { mutableStateOf(CarTab.Now) }
   var queue by rememberSaveable { mutableStateOf(false) }
@@ -85,7 +88,28 @@ internal fun CarShell(
     AlertDialog(
       onDismissRequest = { simpleSettings = false },
       title = { Text(stringResource(R.string.car_shell_settings)) },
-      text = { Text(stringResource(R.string.car_shell_restricted)) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(stringResource(R.string.car_shell_restricted))
+          OutlinedButton(
+            onClick = {
+              simpleSettings = false
+              onUpdate()
+            },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+              if (hasUpdate && latestVersion.isNotBlank()) {
+                "${stringResource(R.string.setting_version)} · v$latestVersion"
+              } else {
+                stringResource(R.string.version_check_btn)
+              },
+            )
+          }
+        }
+      },
       confirmButton = {
         TextButton(onClick = { simpleSettings = false }) { Text(stringResource(R.string.car_shell_close)) }
       },
@@ -112,7 +136,7 @@ internal fun CarShell(
       val space = if (wide) 24.dp else 10.dp
       Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space),
         horizontalArrangement = Arrangement.spacedBy(space)) {
-        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, settingsAction)
+        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, settingsAction, hasUpdate = hasUpdate)
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           val now = tab == CarTab.Now
           val fraction = if (wide) .44f else .51f

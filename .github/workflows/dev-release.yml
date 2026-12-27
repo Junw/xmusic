@@ -31,6 +31,7 @@ concurrency:
 
 jobs:
   DevRelease:
+    if: github.repository == 'Junw/xmusic'
     name: Build & Publish Dev Pre-release
     runs-on: ubuntu-latest
     steps:
@@ -83,8 +84,8 @@ jobs:
             done < <(git tag -l "v${TARGET_VER}-dev.*")
             DEV_NUM=$((MAX_NUM + 1))
           fi
-          if ! [[ "$DEV_NUM" =~ ^[1-9][0-9]?$ ]]; then
-            echo "Invalid dev_num (expected 1-99): $DEV_NUM" >&2
+          if ! [[ "$DEV_NUM" =~ ^[1-9][0-9]?$ ]] || [ "$DEV_NUM" -gt 98 ]; then
+            echo "Invalid dev_num (expected 1-98): $DEV_NUM" >&2
             exit 1
           fi
 
@@ -127,6 +128,7 @@ jobs:
             "-PMYAPP_VERSION_NAME=${TARGET_VERSION}" \
             "-PMYAPP_VERSION_SUFFIX=dev.${DEV_NUM}" \
             "-PMYAPP_DEV_BUILD_NUM=${DEV_NUM}" \
+            "-PXMUSIC_UPDATE_REPO=${GITHUB_REPOSITORY}" \
             --no-daemon
           APK="app/build/outputs/apk/release/app-arm64-v8a-release.apk"
           if keytool -printcert -jarfile "$APK" | grep -q "CN=Android Debug"; then
@@ -155,6 +157,11 @@ jobs:
               fi
               echo ""
             fi
+            echo ""
+            echo "### File SHA-256"
+            echo '```'
+            (cd app/build/outputs/apk/release && sha256sum "xmusic-v${FULL_VERSION}-arm64-v8a.apk")
+            echo '```'
             echo ""
             echo "### File MD5"
             echo '```'

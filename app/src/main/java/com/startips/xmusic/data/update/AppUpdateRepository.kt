@@ -24,6 +24,8 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 @Immutable
@@ -32,6 +34,7 @@ data class UpdateCheckResult(
   val latestVersion: String = "",
   val releaseNotes: String = "",
   val downloadUrl: String? = null,
+  val expectedSha256: String? = null,
   val isDevRelease: Boolean = false,
   val hasUpdate: Boolean = false,
   val isChecking: Boolean = false,
@@ -42,7 +45,8 @@ data class UpdateCheckResult(
 )
 
 /**
- * In-app version checker and APK downloader against `startips/Xmusic` (Stable + Dev prerelease channels).
+ * In-app version checker and APK downloader against the configured fork repository
+ * (`BuildConfig.UPDATE_REPO`, Stable + Dev prerelease channels).
  */
 class AppUpdateRepository(
   context: Context,
@@ -53,22 +57,19 @@ class AppUpdateRepository(
 ) {
   private val appContext = context.applicationContext
   companion object {
-    /**
-     * Temporarily disables upstream (`startips/Xmusic`) APK update checks and downloads so
-     * independent fork builds are never overwritten by upstream releases.
-     */
-    internal const val UPSTREAM_UPDATE_DISABLED = true
-    private const val UPSTREAM_UPDATE_DISABLED_NOTE =
-      "已临时关闭上游自动更新，防止独立开发版本被原仓库安装包覆盖。"
-    private const val RAW_GITHUB_VERSION_JSON =
-      "https://raw.githubusercontent.com/startips/Xmusic/master/publish/version.json"
-    private const val JSDELIVR_VERSION_JSON =
-      "https://cdn.jsdelivr.net/gh/startips/Xmusic@master/publish/version.json"
-    private const val GITHUB_LATEST_RELEASE =
-      "https://api.github.com/repos/startips/Xmusic/releases/latest"
-    private const val GITHUB_RELEASES_LIST =
-      "https://api.github.com/repos/startips/Xmusic/releases?per_page=50"
+    internal val UPDATE_REPO: String = BuildConfig.UPDATE_REPO
+    internal val UPDATE_BRANCH: String = BuildConfig.UPDATE_BRANCH
+    private val RAW_GITHUB_VERSION_JSON =
+      "https://raw.githubusercontent.com/$UPDATE_REPO/$UPDATE_BRANCH/publish/version.json"
+    private val JSDELIVR_VERSION_JSON =
+      "https://cdn.jsdelivr.net/gh/$UPDATE_REPO@$UPDATE_BRANCH/publish/version.json"
+    private val GITHUB_LATEST_RELEASE =
+      "https://api.github.com/repos/$UPDATE_REPO/releases/latest"
+    private val GITHUB_RELEASES_LIST =
+      "https://api.github.com/repos/$UPDATE_REPO/releases?per_page=50"
     private val SEMVER_TAG_REGEX = Regex("""^\d+\.\d+""")
+    private val SHA256_HEX_REGEX = Regex("""^[0-9a-fA-F]{64}$""")
+    private val SHA256_LINE_REGEX = Regex("""\b([0-9a-fA-F]{64})\b""")
     private val USER_AGENT = "Xmusic/${BuildConfig.VERSION_NAME}"
     internal const val AUTO_CHECK_STALE_INTERVAL_MS = 6L * 60L * 60L * 1000L
     internal const val SHEET_OPEN_STALE_INTERVAL_MS = 5L * 60L * 1000L
@@ -127,7 +128,57 @@ class AppUpdateRepository(
 
     internal fun fallbackApkUrl(version: String): String {
       val cleanVer = version.trim().removePrefix("v").removePrefix("V")
-      return "https://github.com/startips/Xmusic/releases/download/v$cleanVer/xmusic-v$cleanVer-arm64-v8a.apk"
+      return "https://github.com/$UPDATE_REPO/releases/download/v$cleanVer/xmusic-v$cleanVer-arm64-v8a.apk"
+    }
+
+    internal fun extractExpectedSha256(
+      assets: JSONArray?,
+      selectedUrl: String?,
+      releaseNotes: String,
+    ): String? {
+      if (assets != null && !selectedUrl.isNullOrBlank()) {
+        for (i in 0 until assets.length()) {
+          val asset = assets.optJSONObject(i) ?: continue
+          if (asset.optString("browser_download_url", "") == selectedUrl) {
+            val digest = asset.optString("digest", "").trim()
+            if (digest.startsWith("sha256:", ignoreCase = true)) {
+              val hash = digest.substringAfter(':').trim()
+              if (SHA256_HEX_REGEX.matches(hash)) return hash.lowercase(Locale.ROOT)
+            }
+          }
+        }
+      }
+      if (releaseNotes.isBlank()) return null
+      val apkFileName = selectedUrl?.substringAfterLast('/')?.substringBefore('?').orEmpty()
+      val lines = releaseNotes.lineSequence().toList()
+      if (apkFileName.isNotBlank()) {
+        val exactLine = lines.firstOrNull { line ->
+          line.contains(apkFileName, ignoreCase = true) && SHA256_LINE_REGEX.containsMatchIn(line)
+        }
+        val exactHash = exactLine?.let { SHA256_LINE_REGEX.find(it)?.groupValues?.get(1) }
+        if (exactHash != null) return exactHash.lowercase(Locale.ROOT)
+      }
+      val shaSectionIndex = lines.indexOfFirst { it.contains("SHA-256", ignoreCase = true) || it.contains("SHA256", ignoreCase = true) }
+      if (shaSectionIndex >= 0) {
+        val sectionHash = lines.drop(shaSectionIndex + 1)
+          .take(8)
+          .firstNotNullOfOrNull { line -> SHA256_LINE_REGEX.find(line)?.groupValues?.get(1) }
+        if (sectionHash != null) return sectionHash.lowercase(Locale.ROOT)
+      }
+      return null
+    }
+
+    internal fun computeFileSha256Hex(file: File): String {
+      val md = MessageDigest.getInstance("SHA-256")
+      file.inputStream().use { input ->
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+          val read = input.read(buf)
+          if (read <= 0) break
+          md.update(buf, 0, read)
+        }
+      }
+      return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     internal fun pickHighestRelease(releases: JSONArray): JSONObject? {
@@ -195,19 +246,6 @@ class AppUpdateRepository(
   private var lastCheckSucceeded: Boolean = false
 
   fun startCheckForUpdates(channel: String) {
-    if (UPSTREAM_UPDATE_DISABLED) {
-      _state.update {
-        it.copy(
-          hasUpdate = false,
-          isChecking = false,
-          isDownloading = false,
-          downloadUrl = null,
-          errorMessage = null,
-          releaseNotes = UPSTREAM_UPDATE_DISABLED_NOTE,
-        )
-      }
-      return
-    }
     val normalizedChannel = if (channel == "dev") "dev" else "stable"
     synchronized(checkLock) {
       val prev = checkJob
@@ -232,21 +270,6 @@ class AppUpdateRepository(
     failureCooldownMs: Long = FAILURE_RETRY_COOLDOWN_MS,
     silent: Boolean = true,
   ): Boolean {
-    if (UPSTREAM_UPDATE_DISABLED) {
-      if (!silent) {
-        _state.update {
-          it.copy(
-            hasUpdate = false,
-            isChecking = false,
-            isDownloading = false,
-            downloadUrl = null,
-            errorMessage = null,
-            releaseNotes = UPSTREAM_UPDATE_DISABLED_NOTE,
-          )
-        }
-      }
-      return false
-    }
     val normalizedChannel = if (channel == "dev") "dev" else "stable"
     synchronized(checkLock) {
       val nowMs = System.currentTimeMillis()
@@ -279,7 +302,6 @@ class AppUpdateRepository(
   }
 
   fun startDownloadAndInstall() {
-    if (UPSTREAM_UPDATE_DISABLED) return
     if (_state.value.isDownloading || downloadJob?.isActive == true) return
     downloadJob = scope.launch {
       downloadAndInstallUpdate()
@@ -287,21 +309,6 @@ class AppUpdateRepository(
   }
 
   suspend fun checkForUpdates(channel: String, silent: Boolean = false, requestSeq: Long? = null) {
-    if (UPSTREAM_UPDATE_DISABLED) {
-      if (!silent) {
-        _state.update {
-          it.copy(
-            hasUpdate = false,
-            isChecking = false,
-            isDownloading = false,
-            downloadUrl = null,
-            errorMessage = null,
-            releaseNotes = UPSTREAM_UPDATE_DISABLED_NOTE,
-          )
-        }
-      }
-      return
-    }
     val normalizedChannel = if (channel == "dev") "dev" else "stable"
     val seq = requestSeq ?: synchronized(checkLock) {
       val next = ++checkSeq
@@ -419,6 +426,14 @@ class AppUpdateRepository(
           }
         },
       )
+      val expectedSha256 = cur.expectedSha256
+      if (!expectedSha256.isNullOrBlank()) {
+        val actualSha256 = withContext(Dispatchers.IO) { computeFileSha256Hex(outFile) }
+        if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+          runCatching { outFile.delete() }
+          error("APK SHA-256 verification failed (expected $expectedSha256, got $actualSha256)")
+        }
+      }
       _state.update {
         it.copy(
           isDownloading = false,
@@ -459,12 +474,15 @@ class AppUpdateRepository(
     if (gh != null && gh.optString("tag_name").isNotBlank()) {
       val ver = gh.optString("tag_name").trim().removePrefix("v").removePrefix("V")
       val desc = gh.optString("body", "")
-      val apkUrl = selectApkDownloadUrl(gh.optJSONArray("assets"), abis) ?: fallbackApkUrl(ver)
+      val assets = gh.optJSONArray("assets")
+      val apkUrl = selectApkDownloadUrl(assets, abis) ?: fallbackApkUrl(ver)
+      val expectedSha = extractExpectedSha256(assets, apkUrl, desc)
       return UpdateCheckResult(
         currentVersion = BuildConfig.VERSION_NAME,
         latestVersion = ver,
         releaseNotes = desc,
         downloadUrl = apkUrl,
+        expectedSha256 = expectedSha,
         isDevRelease = false,
         hasUpdate = compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
       )
@@ -473,11 +491,13 @@ class AppUpdateRepository(
       ?: fetchJson(JSDELIVR_VERSION_JSON, bustCache = true)
     val ver = jsonManifest.optString("version", "").trim().removePrefix("v").removePrefix("V")
     val desc = jsonManifest.optString("desc", "")
+    val manifestSha = jsonManifest.optString("sha256", "").trim().takeIf { SHA256_HEX_REGEX.matches(it) }?.lowercase(Locale.ROOT)
     return UpdateCheckResult(
       currentVersion = BuildConfig.VERSION_NAME,
       latestVersion = ver,
       releaseNotes = desc,
       downloadUrl = if (ver.isNotBlank()) fallbackApkUrl(ver) else null,
+      expectedSha256 = manifestSha,
       isDevRelease = false,
       hasUpdate = ver.isNotBlank() && compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
     )
@@ -485,26 +505,33 @@ class AppUpdateRepository(
 
   private fun fetchDevRelease(): UpdateCheckResult {
     val abis = permissionHelper.getSupportedAbis()
-    val req = Request.Builder()
-      .url(GITHUB_RELEASES_LIST)
-      .header("User-Agent", USER_AGENT)
-      .header("Accept", "application/vnd.github+json")
-      .header("Cache-Control", "no-cache, no-store, max-age=0")
-      .header("Pragma", "no-cache")
-      .get()
-      .build()
-    val arr = updateHttpClient.newCall(req).execute().use { resp ->
-      if (!resp.isSuccessful) error("HTTP ${resp.code}")
-      JSONArray(resp.body?.string().orEmpty())
-    }
-    val rel = pickHighestRelease(arr)
+    val arr = runCatching {
+      val req = Request.Builder()
+        .url(GITHUB_RELEASES_LIST)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache, no-store, max-age=0")
+        .header("Pragma", "no-cache")
+        .get()
+        .build()
+      updateHttpClient.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) error("HTTP ${resp.code}")
+        JSONArray(resp.body?.string().orEmpty())
+      }
+    }.getOrNull()
+    val rel = arr?.let { pickHighestRelease(it) }
     if (rel != null) {
       val ver = rel.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
+      val desc = rel.optString("body", "")
+      val assets = rel.optJSONArray("assets")
+      val apkUrl = selectApkDownloadUrl(assets, abis) ?: fallbackApkUrl(ver)
+      val expectedSha = extractExpectedSha256(assets, apkUrl, desc)
       return UpdateCheckResult(
         currentVersion = BuildConfig.VERSION_NAME,
         latestVersion = ver,
-        releaseNotes = rel.optString("body", ""),
-        downloadUrl = selectApkDownloadUrl(rel.optJSONArray("assets"), abis) ?: fallbackApkUrl(ver),
+        releaseNotes = desc,
+        downloadUrl = apkUrl,
+        expectedSha256 = expectedSha,
         isDevRelease = rel.optBoolean("prerelease", false) || ver.contains("-"),
         hasUpdate = compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
       )
