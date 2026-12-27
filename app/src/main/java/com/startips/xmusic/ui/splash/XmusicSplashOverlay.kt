@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -444,12 +443,11 @@ private class XmusicSplashView(
   private val flagCreasePath = buildFlagSnowCreasePath()
   private val headSnowPath = buildHeadSnowCapPath()
   private val headCreasePath = buildHeadSnowCreasePath()
-  private val drawMatrix = Matrix()
 
   private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
   private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
   private val ditherPaint = Paint().apply {
-    shader = DitherNoiseShader.obtain()
+    shader = DitherNoiseShader.get()
     alpha = 7
   }
   private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
