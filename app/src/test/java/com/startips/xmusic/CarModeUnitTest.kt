@@ -16,6 +16,8 @@ class CarModeUnitTest {
 
   @Test
   fun carSettingsPersistClampAndStayLocalOnlyAcrossSync() {
+    assertTrue(AppSettings().carMode)
+    assertTrue(SettingsRepository.parseSettingsJson(null).carMode)
     val custom = AppSettings(
       carMode = true,
       carUiScalePercent = 220, // above max -> clamped to 160

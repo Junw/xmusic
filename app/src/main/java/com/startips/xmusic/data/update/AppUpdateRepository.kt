@@ -123,7 +123,15 @@ class AppUpdateRepository(
     private fun splitVersion(raw: String): Pair<String, String?> {
       val trimmed = raw.trim().removePrefix("v").removePrefix("V")
       val dash = trimmed.indexOf('-')
-      return if (dash < 0) trimmed to null else trimmed.substring(0, dash) to trimmed.substring(dash + 1)
+      if (dash < 0) return trimmed to null
+      val base = trimmed.substring(0, dash)
+      val pre = trimmed.substring(dash + 1)
+      // Local preview/debug suffixes (e.g. `4.2.4-951786ce-debug` or `4.2.4-debug`) represent
+      // builds of `base` itself, not an older prerelease of `base`.
+      if (pre.equals("debug", ignoreCase = true) || pre.endsWith("-debug", ignoreCase = true)) {
+        return base to null
+      }
+      return base to pre
     }
 
     internal fun fallbackApkUrl(version: String): String {
@@ -468,46 +476,125 @@ class AppUpdateRepository(
     }
   }
 
+  private sealed interface HttpJsonResult {
+    data class Ok(val json: JSONObject) : HttpJsonResult
+    data object NotFound : HttpJsonResult
+    data class Failed(val error: Throwable) : HttpJsonResult
+  }
+
+  private sealed interface HttpJsonArrayResult {
+    data class Ok(val array: JSONArray) : HttpJsonArrayResult
+    data object NotFound : HttpJsonArrayResult
+    data class Failed(val error: Throwable) : HttpJsonArrayResult
+  }
+
   private fun fetchStableRelease(): UpdateCheckResult {
     val abis = permissionHelper.getSupportedAbis()
-    val gh = runCatching { fetchJson(GITHUB_LATEST_RELEASE, bustCache = false) }.getOrNull()
-    if (gh != null && gh.optString("tag_name").isNotBlank()) {
-      val ver = gh.optString("tag_name").trim().removePrefix("v").removePrefix("V")
-      val desc = gh.optString("body", "")
-      val assets = gh.optJSONArray("assets")
-      val apkUrl = selectApkDownloadUrl(assets, abis) ?: fallbackApkUrl(ver)
-      val expectedSha = extractExpectedSha256(assets, apkUrl, desc)
-      return UpdateCheckResult(
-        currentVersion = BuildConfig.VERSION_NAME,
-        latestVersion = ver,
-        releaseNotes = desc,
-        downloadUrl = apkUrl,
-        expectedSha256 = expectedSha,
-        isDevRelease = false,
-        hasUpdate = compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
-      )
+    when (val ghRes = fetchJsonResult(GITHUB_LATEST_RELEASE, bustCache = false)) {
+      is HttpJsonResult.Ok -> {
+        val gh = ghRes.json
+        if (gh.optString("tag_name").isNotBlank()) {
+          val ver = gh.optString("tag_name").trim().removePrefix("v").removePrefix("V")
+          val desc = gh.optString("body", "")
+          val assets = gh.optJSONArray("assets")
+          val apkUrl = selectApkDownloadUrl(assets, abis) ?: fallbackApkUrl(ver)
+          val expectedSha = extractExpectedSha256(assets, apkUrl, desc)
+          return UpdateCheckResult(
+            currentVersion = BuildConfig.VERSION_NAME,
+            latestVersion = ver,
+            releaseNotes = desc,
+            downloadUrl = apkUrl,
+            expectedSha256 = expectedSha,
+            isDevRelease = false,
+            hasUpdate = compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
+          )
+        }
+      }
+      HttpJsonResult.NotFound -> {
+        // Fork repository has not published a stable GitHub Release yet; do not fabricate
+        // a non-existent APK download link from publish/version.json.
+        return UpdateCheckResult(
+          currentVersion = BuildConfig.VERSION_NAME,
+          latestVersion = "",
+          releaseNotes = "当前仓库（$UPDATE_REPO）暂未发布正式版本。",
+          downloadUrl = null,
+          isDevRelease = false,
+          hasUpdate = false,
+        )
+      }
+      is HttpJsonResult.Failed -> Unit
     }
     val jsonManifest = runCatching { fetchJson(RAW_GITHUB_VERSION_JSON, bustCache = true) }.getOrNull()
       ?: fetchJson(JSDELIVR_VERSION_JSON, bustCache = true)
     val ver = jsonManifest.optString("version", "").trim().removePrefix("v").removePrefix("V")
     val desc = jsonManifest.optString("desc", "")
     val manifestSha = jsonManifest.optString("sha256", "").trim().takeIf { SHA256_HEX_REGEX.matches(it) }?.lowercase(Locale.ROOT)
+    val hasUpdate = ver.isNotBlank() && compareVersions(ver, BuildConfig.VERSION_NAME) > 0
     return UpdateCheckResult(
       currentVersion = BuildConfig.VERSION_NAME,
       latestVersion = ver,
       releaseNotes = desc,
-      downloadUrl = if (ver.isNotBlank()) fallbackApkUrl(ver) else null,
+      downloadUrl = if (hasUpdate) fallbackApkUrl(ver) else null,
       expectedSha256 = manifestSha,
       isDevRelease = false,
-      hasUpdate = ver.isNotBlank() && compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
+      hasUpdate = hasUpdate,
     )
   }
 
   private fun fetchDevRelease(): UpdateCheckResult {
     val abis = permissionHelper.getSupportedAbis()
-    val arr = runCatching {
+    when (val listRes = fetchJsonArrayResult(GITHUB_RELEASES_LIST)) {
+      is HttpJsonArrayResult.Ok -> {
+        val rel = pickHighestRelease(listRes.array)
+        if (rel != null) {
+          val ver = rel.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
+          val desc = rel.optString("body", "")
+          val assets = rel.optJSONArray("assets")
+          val apkUrl = selectApkDownloadUrl(assets, abis) ?: fallbackApkUrl(ver)
+          val expectedSha = extractExpectedSha256(assets, apkUrl, desc)
+          return UpdateCheckResult(
+            currentVersion = BuildConfig.VERSION_NAME,
+            latestVersion = ver,
+            releaseNotes = desc,
+            downloadUrl = apkUrl,
+            expectedSha256 = expectedSha,
+            isDevRelease = rel.optBoolean("prerelease", false) || ver.contains("-"),
+            hasUpdate = compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
+          )
+        }
+        return UpdateCheckResult(
+          currentVersion = BuildConfig.VERSION_NAME,
+          latestVersion = "",
+          releaseNotes = "当前仓库（$UPDATE_REPO）暂未发布开发版或正式版。",
+          downloadUrl = null,
+          isDevRelease = true,
+          hasUpdate = false,
+        )
+      }
+      HttpJsonArrayResult.NotFound -> {
+        return UpdateCheckResult(
+          currentVersion = BuildConfig.VERSION_NAME,
+          latestVersion = "",
+          releaseNotes = "当前仓库（$UPDATE_REPO）暂未发布开发版或正式版。",
+          downloadUrl = null,
+          isDevRelease = true,
+          hasUpdate = false,
+        )
+      }
+      is HttpJsonArrayResult.Failed -> return fetchStableRelease()
+    }
+  }
+
+  private fun fetchJsonResult(url: String, bustCache: Boolean = true): HttpJsonResult {
+    return try {
+      val targetUrl = if (bustCache) {
+        val sep = if ('?' in url) '&' else '?'
+        "$url${sep}t=${System.currentTimeMillis()}"
+      } else {
+        url
+      }
       val req = Request.Builder()
-        .url(GITHUB_RELEASES_LIST)
+        .url(targetUrl)
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
         .header("Cache-Control", "no-cache, no-store, max-age=0")
@@ -515,28 +602,41 @@ class AppUpdateRepository(
         .get()
         .build()
       updateHttpClient.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-        JSONArray(resp.body?.string().orEmpty())
+        when {
+          resp.code == 404 -> HttpJsonResult.NotFound
+          !resp.isSuccessful -> HttpJsonResult.Failed(IllegalStateException("HTTP ${resp.code}"))
+          else -> HttpJsonResult.Ok(JSONObject(resp.body?.string().orEmpty()))
+        }
       }
-    }.getOrNull()
-    val rel = arr?.let { pickHighestRelease(it) }
-    if (rel != null) {
-      val ver = rel.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
-      val desc = rel.optString("body", "")
-      val assets = rel.optJSONArray("assets")
-      val apkUrl = selectApkDownloadUrl(assets, abis) ?: fallbackApkUrl(ver)
-      val expectedSha = extractExpectedSha256(assets, apkUrl, desc)
-      return UpdateCheckResult(
-        currentVersion = BuildConfig.VERSION_NAME,
-        latestVersion = ver,
-        releaseNotes = desc,
-        downloadUrl = apkUrl,
-        expectedSha256 = expectedSha,
-        isDevRelease = rel.optBoolean("prerelease", false) || ver.contains("-"),
-        hasUpdate = compareVersions(ver, BuildConfig.VERSION_NAME) > 0,
-      )
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (e: Exception) {
+      HttpJsonResult.Failed(e)
     }
-    return fetchStableRelease()
+  }
+
+  private fun fetchJsonArrayResult(url: String): HttpJsonArrayResult {
+    return try {
+      val req = Request.Builder()
+        .url(url)
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache, no-store, max-age=0")
+        .header("Pragma", "no-cache")
+        .get()
+        .build()
+      updateHttpClient.newCall(req).execute().use { resp ->
+        when {
+          resp.code == 404 -> HttpJsonArrayResult.NotFound
+          !resp.isSuccessful -> HttpJsonArrayResult.Failed(IllegalStateException("HTTP ${resp.code}"))
+          else -> HttpJsonArrayResult.Ok(JSONArray(resp.body?.string().orEmpty()))
+        }
+      }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (e: Exception) {
+      HttpJsonArrayResult.Failed(e)
+    }
   }
 
   private fun fetchJson(url: String, bustCache: Boolean = true): JSONObject {

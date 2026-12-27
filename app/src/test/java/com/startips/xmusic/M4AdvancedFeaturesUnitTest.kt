@@ -279,6 +279,10 @@ class M4AdvancedFeaturesUnitTest {
     assertEquals("v4.0.0", AppUpdateRepository.pickHighestRelease(stableAfterDev)?.getString("tag_name"))
     assertTrue(AppUpdateRepository.compareVersions("4.1.0", "4.0.2") > 0)
     assertTrue(AppUpdateRepository.compareVersions("4.1.0", "4.1.0-dev.5") > 0)
+    assertEquals(0, AppUpdateRepository.compareVersions("4.2.4", "4.2.4-951786ce-debug"))
+    assertEquals(0, AppUpdateRepository.compareVersions("4.2.4", "4.2.4-debug"))
+    assertTrue(AppUpdateRepository.compareVersions("4.2.5", "4.2.4-951786ce-debug") > 0)
+    assertTrue(AppUpdateRepository.compareVersions("4.3.0-dev.1", "4.2.4-951786ce-debug") > 0)
   }
 
   @Test

@@ -69,7 +69,7 @@ data class AppSettings(
   val builtinTileOrder: List<String> = SettingsRepository.DEFAULT_BUILTIN_TILE_ORDER,
   val enableUserApiLog: Boolean = false,
   val enableSyncLog: Boolean = false,
-  val carMode: Boolean = false,
+  val carMode: Boolean = true,
   val carUiScalePercent: Int = SettingsRepository.CAR_UI_SCALE_DEFAULT_PERCENT,
   val carKeepScreenOn: Boolean = true,
   val carIgnoreAudioFocus: Boolean = false,
@@ -284,7 +284,7 @@ class SettingsRepository(
         builtinTileOrder = normalizeBuiltinTileOrder(parseStringList(obj.optJSONArray("library.builtinTileOrder"))),
         enableUserApiLog = obj.optBoolean("common.isEnableUserApiLog", false),
         enableSyncLog = obj.optBoolean("common.isEnableSyncLog", false),
-        carMode = obj.optBoolean("car.mode", false),
+        carMode = obj.optBoolean("car.mode", true),
         carUiScalePercent = obj.optInt("car.uiScalePercent", CAR_UI_SCALE_DEFAULT_PERCENT)
           .coerceIn(CAR_UI_SCALE_MIN_PERCENT, CAR_UI_SCALE_MAX_PERCENT),
         carKeepScreenOn = obj.optBoolean("car.keepScreenOn", true),
