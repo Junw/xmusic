@@ -133,8 +133,8 @@ internal fun CarRail(
   }
   val currentSelect by rememberUpdatedState(onTab)
   val currentTab by rememberUpdatedState(tab)
-  val trayGlass = remember(backdrop, reduced) { if (reduced) null else createRailTrayGlass(backdrop) }
-  val lensEffect = remember(backdrop, simple) { if (simple) null else createRailLensEffect(backdrop) }
+  val trayGlass = remember(reduced) { if (reduced) null else createRailTrayGlass() }
+  val lensEffect = remember(simple) { if (simple) null else createRailLensEffect() }
   val screenDensity = LocalDensity.current
   val bleed = 22.dp
   val bleedPx = with(screenDensity) { bleed.toPx() }
@@ -179,6 +179,7 @@ internal fun CarRail(
                 val pillW = (size.width - bleedPx * 2f) - 12.dp.toPx()
                 val centerY = bleedPx + insetPx + (frame.position + .5f) * pitchPx
                 renderEffect = lensEffect.create(
+                  backdrop = backdrop,
                   layerSize = size,
                   origin = capsuleOrigin,
                   density = screenDensity.density,
@@ -200,7 +201,7 @@ internal fun CarRail(
             val pillH = (pitchPx - 6.dp.toPx()).coerceAtLeast(56.dp.toPx())
             val y = bleedPx + insetPx + (frame.position + .5f) * pitchPx
             if (trayGlass != null) {
-              trayGlass.drawCapsule(this, capsuleOrigin, bleedPx, y, pillH, frame)
+              trayGlass.drawCapsule(this, backdrop, capsuleOrigin, bleedPx, y, pillH, frame)
             } else {
               drawCapsuleFallback(bleedPx, y, pillH, ink, backdrop.dark, frame)
             }
@@ -328,7 +329,7 @@ internal fun CarRail(
         ) {
           Canvas(Modifier.matchParentSize()) {
             if (trayGlass != null) {
-              trayGlass.drawOrb(this, orbOrigin, bleedPx, pressLift)
+              trayGlass.drawOrb(this, backdrop, orbOrigin, bleedPx, pressLift)
             } else {
               drawOrbFallback(bleedPx, ink, backdrop.dark, pressLift)
             }

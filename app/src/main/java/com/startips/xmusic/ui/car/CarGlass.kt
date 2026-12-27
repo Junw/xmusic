@@ -18,31 +18,122 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import kotlin.math.abs
+
+// Pure Kotlin RGB <-> HSL utilities (JVM unit-testable, zero Android framework dependency).
+internal fun rgbToHsl(color: Color): FloatArray {
+  val r = color.red.coerceIn(0f, 1f)
+  val g = color.green.coerceIn(0f, 1f)
+  val b = color.blue.coerceIn(0f, 1f)
+  val max = maxOf(r, g, b)
+  val min = minOf(r, g, b)
+  val d = max - min
+  val l = (max + min) * 0.5f
+  if (d < 1e-5f) return floatArrayOf(0f, 0f, l)
+  val s = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+  val h = when (max) {
+    r -> ((g - b) / d + if (g < b) 6f else 0f) * 60f
+    g -> ((b - r) / d + 2f) * 60f
+    else -> ((r - g) / d + 4f) * 60f
+  }
+  return floatArrayOf((h % 360f + 360f) % 360f, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+}
+
+internal fun hslToColor(hDeg: Float, s: Float, l: Float, alpha: Float = 1f): Color {
+  val h = ((hDeg % 360f) + 360f) % 360f
+  val sat = s.coerceIn(0f, 1f)
+  val lig = l.coerceIn(0f, 1f)
+  val c = (1f - abs(2f * lig - 1f)) * sat
+  val x = c * (1f - abs((h / 60f) % 2f - 1f))
+  val m = lig - c * 0.5f
+  val (r1, g1, b1) = when {
+    h < 60f -> Triple(c, x, 0f)
+    h < 120f -> Triple(x, c, 0f)
+    h < 180f -> Triple(0f, c, x)
+    h < 240f -> Triple(0f, x, c)
+    h < 300f -> Triple(x, 0f, c)
+    else -> Triple(c, 0f, x)
+  }
+  return Color(
+    red = (r1 + m).coerceIn(0f, 1f),
+    green = (g1 + m).coerceIn(0f, 1f),
+    blue = (b1 + m).coerceIn(0f, 1f),
+    alpha = alpha,
+  )
+}
+
+internal data class CarAmbientPalette(
+  val primary: Color,
+  val secondary: Color,
+  val tertiary: Color,
+)
+
+/**
+ * Normalizes any album cover seed color into a balanced, glare-free 3-orb cockpit
+ * ambient palette so pure-black, pure-white, or neon covers never break legibility.
+ */
+internal fun harmonizeCarPalette(seed: Color, dark: Boolean): CarAmbientPalette {
+  val hsl = rgbToHsl(seed)
+  // Neutral / grayscale covers fall back to a refined cockpit sapphire-amber hue.
+  val baseHue = if (hsl[1] < 0.08f) 212f else hsl[0]
+  val primary = if (dark) {
+    hslToColor(baseHue, hsl[1].coerceIn(0.36f, 0.70f), hsl[2].coerceIn(0.42f, 0.58f))
+  } else {
+    hslToColor(baseHue, hsl[1].coerceIn(0.30f, 0.56f), hsl[2].coerceIn(0.52f, 0.68f))
+  }
+  val secondary = if (dark) {
+    hslToColor(baseHue + 42f, (hsl[1] * 0.85f).coerceIn(0.32f, 0.62f), 0.44f)
+  } else {
+    hslToColor(baseHue + 42f, (hsl[1] * 0.78f).coerceIn(0.26f, 0.48f), 0.60f)
+  }
+  val tertiary = if (dark) {
+    hslToColor(baseHue - 38f, (hsl[1] * 0.82f).coerceIn(0.30f, 0.60f), 0.40f)
+  } else {
+    hslToColor(baseHue - 38f, (hsl[1] * 0.75f).coerceIn(0.24f, 0.46f), 0.62f)
+  }
+  return CarAmbientPalette(primary, secondary, tertiary)
+}
 
 // Smooth ambient fields shared by the full-screen canvas and pure-analytic AGSL
-// rail shaders (zero nested ComposeShader / zero 9-tap blur overhead).
-internal class CarBackdrop(val width: Int, val height: Int, val dark: Boolean, val accent: Color) {
-  private val base = if (dark) Color(0xFF090D14) else Color(0xFFE7EFF8)
+// rail shaders (zero nested ComposeShader / zero 9-tap blur overhead, zero
+// recomposition during 650ms cover color transitions).
+internal class CarBackdrop(
+  val width: Int,
+  val height: Int,
+  val dark: Boolean,
+  private val paletteProvider: () -> CarAmbientPalette,
+) {
+  private val base = if (dark) Color(0xFF090D14) else Color(0xFFE9F0F8)
+  private var cachedPalette: CarAmbientPalette? = null
+  private var cachedBrushes: List<ShaderBrush> = emptyList()
+
+  val palette: CarAmbientPalette
+    get() = paletteProvider()
+
   private fun glow(color: Color, x: Float, y: Float, radius: Float) = RadialGradient(
     width * x, height * y, (width * radius).coerceAtLeast(1f),
     color.toArgb(), color.copy(alpha = 0f).toArgb(), Shader.TileMode.CLAMP,
   )
-  private val fields = listOf(
-    glow(accent.copy(if (dark) .46f else .24f), .29f, .25f, .30f),
-    glow(Color(0xFF367BC6).copy(if (dark) .36f else .20f), .48f, .78f, .45f),
-    glow(Color(0xFF218E9B).copy(if (dark) .42f else .19f), .04f, .68f, .32f),
-  )
-  private val brushes = fields.map { ShaderBrush(it) }
 
   fun paint(scope: DrawScope) = with(scope) {
+    val current = paletteProvider()
+    if (current != cachedPalette) {
+      cachedPalette = current
+      cachedBrushes = listOf(
+        ShaderBrush(glow(current.primary.copy(if (dark) .44f else .22f), .28f, .24f, .34f)),
+        ShaderBrush(glow(current.secondary.copy(if (dark) .34f else .18f), .54f, .80f, .46f)),
+        ShaderBrush(glow(current.tertiary.copy(if (dark) .38f else .17f), .05f, .68f, .34f)),
+      )
+    }
     drawRect(base)
-    brushes.forEach { drawRect(it) }
+    cachedBrushes.forEach { drawRect(it) }
   }
 }
 
 internal interface RailTrayGlass {
   fun drawCapsule(
     scope: DrawScope,
+    backdrop: CarBackdrop,
     origin: Offset,
     bleedPx: Float,
     pillCenterY: Float,
@@ -52,6 +143,7 @@ internal interface RailTrayGlass {
 
   fun drawOrb(
     scope: DrawScope,
+    backdrop: CarBackdrop,
     origin: Offset,
     bleedPx: Float,
     pressLift: Float,
@@ -60,6 +152,7 @@ internal interface RailTrayGlass {
 
 internal interface RailLensEffect {
   fun create(
+    backdrop: CarBackdrop,
     layerSize: Size,
     origin: Offset,
     density: Float,
@@ -71,20 +164,20 @@ internal interface RailLensEffect {
   ): RenderEffect?
 }
 
-internal fun createRailTrayGlass(backdrop: CarBackdrop): RailTrayGlass? {
+internal fun createRailTrayGlass(): RailTrayGlass? {
   if (Build.VERSION.SDK_INT < 33) return null
   return try {
-    RefractiveTrayGlass(backdrop)
+    RefractiveTrayGlass()
   } catch (e: RuntimeException) {
     Log.w("CarGlass", "Cannot initialize tray shader, using canvas", e)
     null
   }
 }
 
-internal fun createRailLensEffect(backdrop: CarBackdrop): RailLensEffect? {
+internal fun createRailLensEffect(): RailLensEffect? {
   if (Build.VERSION.SDK_INT < 33) return null
   return try {
-    RefractiveLensEffect(backdrop)
+    RefractiveLensEffect()
   } catch (e: RuntimeException) {
     Log.w("CarGlass", "Cannot initialize lens RenderEffect, using canvas", e)
     null
@@ -93,27 +186,34 @@ internal fun createRailLensEffect(backdrop: CarBackdrop): RailLensEffect? {
 
 @RequiresApi(33)
 private fun RuntimeShader.bindBackdrop(backdrop: CarBackdrop) {
+  val p = backdrop.palette
   setFloatUniform("screen", backdrop.width.coerceAtLeast(1).toFloat(), backdrop.height.coerceAtLeast(1).toFloat())
-  setFloatUniform("accentRgb", backdrop.accent.red, backdrop.accent.green, backdrop.accent.blue)
+  setFloatUniform("orb0Rgb", p.primary.red, p.primary.green, p.primary.blue)
+  setFloatUniform("orb1Rgb", p.secondary.red, p.secondary.green, p.secondary.blue)
+  setFloatUniform("orb2Rgb", p.tertiary.red, p.tertiary.green, p.tertiary.blue)
   setFloatUniform("dark", if (backdrop.dark) 1f else 0f)
 }
 
+// Compiled ONCE and reused across all song/color changes via cheap uniform updates
+// (zero RuntimeShader recompilation stutter when album artwork changes).
 @RequiresApi(33)
-private class RefractiveTrayGlass(backdrop: CarBackdrop) : RailTrayGlass {
-  private val capsuleShader = RuntimeShader(TRAY_CAPSULE_SHADER).apply { bindBackdrop(backdrop) }
+private class RefractiveTrayGlass : RailTrayGlass {
+  private val capsuleShader = RuntimeShader(TRAY_CAPSULE_SHADER)
   private val capsulePaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.shader = capsuleShader }
 
-  private val orbShader = RuntimeShader(DETACHED_ORB_SHADER).apply { bindBackdrop(backdrop) }
+  private val orbShader = RuntimeShader(DETACHED_ORB_SHADER)
   private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.shader = orbShader }
 
   override fun drawCapsule(
     scope: DrawScope,
+    backdrop: CarBackdrop,
     origin: Offset,
     bleedPx: Float,
     pillCenterY: Float,
     pillHeight: Float,
     frame: RailFrame,
   ) = with(scope) {
+    capsuleShader.bindBackdrop(backdrop)
     capsuleShader.setFloatUniform("origin", origin.x, origin.y)
     capsuleShader.setFloatUniform("bounds", size.width, size.height, density, bleedPx)
     capsuleShader.setFloatUniform("pill", pillCenterY, pillHeight, frame.lift, frame.light)
@@ -124,10 +224,12 @@ private class RefractiveTrayGlass(backdrop: CarBackdrop) : RailTrayGlass {
 
   override fun drawOrb(
     scope: DrawScope,
+    backdrop: CarBackdrop,
     origin: Offset,
     bleedPx: Float,
     pressLift: Float,
   ) = with(scope) {
+    orbShader.bindBackdrop(backdrop)
     orbShader.setFloatUniform("origin", origin.x, origin.y)
     orbShader.setFloatUniform("bounds", size.width, size.height, density, bleedPx)
     orbShader.setFloatUniform("pressLift", pressLift)
@@ -138,10 +240,11 @@ private class RefractiveTrayGlass(backdrop: CarBackdrop) : RailTrayGlass {
 }
 
 @RequiresApi(33)
-private class RefractiveLensEffect(backdrop: CarBackdrop) : RailLensEffect {
-  private val shader = RuntimeShader(LENS_OVER_CONTENT_SHADER).apply { bindBackdrop(backdrop) }
+private class RefractiveLensEffect : RailLensEffect {
+  private val shader = RuntimeShader(LENS_OVER_CONTENT_SHADER)
 
   override fun create(
+    backdrop: CarBackdrop,
     layerSize: Size,
     origin: Offset,
     density: Float,
@@ -152,6 +255,7 @@ private class RefractiveLensEffect(backdrop: CarBackdrop) : RailLensEffect {
     frame: RailFrame,
   ): RenderEffect? {
     if (frame.lift <= 0.001f || layerSize.width <= 1f || layerSize.height <= 1f) return null
+    shader.bindBackdrop(backdrop)
     shader.setFloatUniform("origin", origin.x, origin.y)
     shader.setFloatUniform("layer", layerSize.width, layerSize.height, density)
     shader.setFloatUniform("lensGeom", centerX, centerY, baseWidth, baseHeight)
@@ -164,22 +268,24 @@ private class RefractiveLensEffect(backdrop: CarBackdrop) : RailLensEffect {
 // with pure ALU math (zero ComposeShader dispatch / zero redundant multi-tap blur).
 private const val BACKDROP_EVAL_AGSL = """
 uniform float2 screen;
-uniform float3 accentRgb;
+uniform float3 orb0Rgb;
+uniform float3 orb1Rgb;
+uniform float3 orb2Rgb;
 uniform float dark;
 
 float3 evalBackdrop(float2 px) {
-    float3 c = dark > 0.5 ? float3(0.0353, 0.0510, 0.0784) : float3(0.9059, 0.9373, 0.9725);
+    float3 c = dark > 0.5 ? float3(0.0353, 0.0510, 0.0784) : float3(0.9137, 0.9412, 0.9725);
     float w = max(screen.x, 1.0);
     float h = max(screen.y, 1.0);
 
-    float t0 = clamp(1.0 - length(px - float2(w * 0.29, h * 0.25)) / max(w * 0.30, 1.0), 0.0, 1.0);
-    c = mix(c, accentRgb, (dark > 0.5 ? 0.46 : 0.24) * t0);
+    float t0 = clamp(1.0 - length(px - float2(w * 0.28, h * 0.24)) / max(w * 0.34, 1.0), 0.0, 1.0);
+    c = mix(c, orb0Rgb, (dark > 0.5 ? 0.44 : 0.22) * t0);
 
-    float t1 = clamp(1.0 - length(px - float2(w * 0.48, h * 0.78)) / max(w * 0.45, 1.0), 0.0, 1.0);
-    c = mix(c, float3(0.2118, 0.4824, 0.7765), (dark > 0.5 ? 0.36 : 0.20) * t1);
+    float t1 = clamp(1.0 - length(px - float2(w * 0.54, h * 0.80)) / max(w * 0.46, 1.0), 0.0, 1.0);
+    c = mix(c, orb1Rgb, (dark > 0.5 ? 0.34 : 0.18) * t1);
 
-    float t2 = clamp(1.0 - length(px - float2(w * 0.04, h * 0.68)) / max(w * 0.32, 1.0), 0.0, 1.0);
-    c = mix(c, float3(0.1294, 0.5569, 0.6078), (dark > 0.5 ? 0.42 : 0.19) * t2);
+    float t2 = clamp(1.0 - length(px - float2(w * 0.05, h * 0.68)) / max(w * 0.34, 1.0), 0.0, 1.0);
+    c = mix(c, orb2Rgb, (dark > 0.5 ? 0.38 : 0.17) * t2);
     return c;
 }
 

@@ -1,7 +1,9 @@
 package com.startips.xmusic.ui.car
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,8 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
@@ -40,6 +45,7 @@ import com.startips.xmusic.data.car.groupTracksByArtist
 import com.startips.xmusic.data.car.sameRecording
 import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.car.searchCarPlaylists
+import com.startips.xmusic.data.car.withCarSearchPermit
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.playback.PlaybackUiState
@@ -167,15 +173,18 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
     if (fetched.isNotEmpty()) value = fetched
   }
 
+  val ink = carInk()
+  val accent = LocalCarAccent.current
   Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    // Search input row
+    // Cockpit-styled frosted search input row
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp, onClick = close)
       OutlinedTextField(
         value = query,
         onValueChange = { query = it },
         singleLine = true,
-        placeholder = { Text(stringResource(R.string.car_search_placeholder)) },
+        textStyle = TextStyle(color = ink, fontSize = 18.sp),
+        placeholder = { Text(stringResource(R.string.car_search_placeholder), color = ink.copy(.55f), fontSize = 17.sp) },
         trailingIcon = if (query.isNotEmpty()) {
           {
             CarAction(Icons.Rounded.Close, R.string.car_shell_close, 44.dp) {
@@ -186,6 +195,15 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
         } else null,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { commitSearch(query) }),
+        colors = OutlinedTextFieldDefaults.colors(
+          focusedTextColor = ink,
+          unfocusedTextColor = ink,
+          cursorColor = accent,
+          focusedContainerColor = ink.copy(.09f),
+          unfocusedContainerColor = ink.copy(.07f),
+          focusedBorderColor = accent.copy(.75f),
+          unfocusedBorderColor = ink.copy(.16f),
+        ),
         modifier = Modifier.weight(1f),
         shape = CircleShape,
       )
@@ -361,16 +379,19 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
             CarText(stringResource(emptyRes), 20, muted = true)
           }
         } else {
+          val playlistPairs = remember(allPlaylists) { allPlaylists.chunked(2) }
+          val cardShape = RoundedCornerShape(18.dp)
           LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(allPlaylists.chunked(2)) { pair ->
+            items(playlistPairs, key = { pair -> pair.joinToString("|") { "${it.source}:${it.id}" } }) { pair ->
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 pair.forEach { item ->
                   Row(
                     Modifier
                       .weight(1f)
                       .height(92.dp)
-                      .clip(RoundedCornerShape(18.dp))
-                      .background(carInk().copy(.07f))
+                      .clip(cardShape)
+                      .background(ink.copy(.075f))
+                      .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
                       .clickable { openedPlaylist = item }
                       .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -428,16 +449,19 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
             CarText(stringResource(emptyRes), 20, muted = true)
           }
         } else {
+          val artistPairs = remember(artists) { artists.chunked(2) }
+          val cardShape = RoundedCornerShape(20.dp)
           LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(artists.chunked(2)) { pair ->
+            items(artistPairs, key = { pair -> pair.joinToString("|") { it.name } }) { pair ->
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 pair.forEach { group ->
                   Row(
                     Modifier
                       .weight(1f)
                       .height(86.dp)
-                      .clip(RoundedCornerShape(20.dp))
-                      .background(carInk().copy(.07f))
+                      .clip(cardShape)
+                      .background(ink.copy(.075f))
+                      .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
                       .clickable { openedArtist = group }
                       .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -466,16 +490,19 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
             CarText(stringResource(emptyRes), 20, muted = true)
           }
         } else {
+          val albumPairs = remember(albums) { albums.chunked(2) }
+          val cardShape = RoundedCornerShape(18.dp)
           LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(albums.chunked(2)) { pair ->
+            items(albumPairs, key = { pair -> pair.joinToString("|") { "${it.name}:${it.artist}" } }) { pair ->
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 pair.forEach { group ->
                   Row(
                     Modifier
                       .weight(1f)
                       .height(88.dp)
-                      .clip(RoundedCornerShape(18.dp))
-                      .background(carInk().copy(.07f))
+                      .clip(cardShape)
+                      .background(ink.copy(.075f))
+                      .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
                       .clickable { openedAlbum = group }
                       .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -519,7 +546,9 @@ private suspend fun fetchMoreTracks(sources: List<String>, keyword: String, page
     sources.distinct().take(4).map { src ->
       async {
         try {
-          AppGraph.musicSdkRegistry.get(src)?.searchMusic(keyword, page, 20)?.list.orEmpty()
+          withCarSearchPermit {
+            AppGraph.musicSdkRegistry.get(src)?.searchMusic(keyword, page, 20)?.list.orEmpty()
+          }
         } catch (ce: CancellationException) {
           throw ce
         } catch (_: Exception) {
@@ -534,7 +563,9 @@ private suspend fun fetchMorePlaylists(sources: List<String>, keyword: String, p
     sources.distinct().take(4).map { src ->
       async {
         try {
-          AppGraph.musicSdkRegistry.get(src)?.searchSongLists(keyword, page, 16)?.list.orEmpty()
+          withCarSearchPermit {
+            AppGraph.musicSdkRegistry.get(src)?.searchSongLists(keyword, page, 16)?.list.orEmpty()
+          }
         } catch (ce: CancellationException) {
           throw ce
         } catch (_: Exception) {

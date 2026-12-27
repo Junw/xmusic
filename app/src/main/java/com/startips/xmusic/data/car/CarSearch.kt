@@ -16,6 +16,9 @@ import kotlin.math.abs
 // Shared across query changes. Cancelling a coroutine cannot stop a synchronous SDK call.
 private val searchPermits = Semaphore(3)
 
+internal suspend fun <T> withCarSearchPermit(block: suspend () -> T): T =
+  searchPermits.withPermit { block() }
+
 internal data class CarResults(
   val tracks: List<MusicTrack> = emptyList(),
   val pending: Int,

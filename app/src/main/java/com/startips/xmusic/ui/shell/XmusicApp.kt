@@ -422,9 +422,7 @@ fun XmusicApp() {
               favorites = favoriteIds,
               settings = settings,
               hasUpdate = updateState.hasUpdate,
-              latestVersion = updateState.latestVersion,
               onSettings = { showSettingsSheet = true },
-              onUpdate = { showUpdateSheet = true },
             )
           }
         } else if (isHorizontal) {

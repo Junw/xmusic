@@ -1,8 +1,10 @@
 package com.startips.xmusic.ui.car
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -26,7 +28,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
@@ -40,23 +46,65 @@ internal fun trackCountLabel(count: Int) = pluralStringResource(R.plurals.car_sh
 
 @Composable
 internal fun CarPill(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+  val ink = carInk()
+  val dark = ink == Color.White
+  val bg = when {
+    selected && dark -> ink.copy(.24f)
+    selected -> ink
+    else -> ink.copy(if (dark) .09f else .075f)
+  }
+  val textColor = when {
+    !enabled -> ink.copy(.42f)
+    selected && !dark -> Color.White
+    selected -> Color.White
+    else -> ink.copy(.90f)
+  }
+  val border = if (selected && dark) {
+    BorderStroke(1.dp, ink.copy(.34f))
+  } else if (!selected) {
+    BorderStroke(1.dp, ink.copy(if (dark) .10f else .08f))
+  } else {
+    null
+  }
   Box(
-    Modifier.clip(CircleShape).background(carInk().copy(if (selected) .21f else .07f))
-      .clickable(enabled = enabled, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 18.dp),
+    Modifier
+      .clip(CircleShape)
+      .background(bg)
+      .then(if (border != null) Modifier.border(border, CircleShape) else Modifier)
+      .clickable(enabled = enabled, onClick = onClick)
+      .heightIn(min = 48.dp)
+      .padding(horizontal = 18.dp),
     contentAlignment = Alignment.Center,
-  ) { CarText(label, 16, bold = selected) }
+  ) {
+    Text(
+      text = label,
+      color = textColor,
+      fontSize = 16.sp,
+      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun CarTrackRow(track: MusicTrack, playing: Boolean, favorite: Boolean, play: () -> Unit) {
+internal fun CarTrackRow(
+  track: MusicTrack,
+  playing: Boolean,
+  favorite: Boolean,
+  rank: Int? = null,
+  play: () -> Unit,
+) {
   var showMenu by remember(track.id) { mutableStateOf(false) }
   val snackbar = LocalXmusicSnackbar.current
   val resources = LocalResources.current
+  val ink = carInk()
+  val accent = LocalCarAccent.current
   if (showMenu) {
     AlertDialog(
       onDismissRequest = { showMenu = false },
-      title = { Text(track.name, maxLines = 1) },
+      title = { Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           if (track.singer.isNotBlank()) {
@@ -113,23 +161,54 @@ internal fun CarTrackRow(track: MusicTrack, playing: Boolean, favorite: Boolean,
       },
     )
   }
+  val rowShape = RoundedCornerShape(18.dp)
   Row(
-    Modifier.fillMaxWidth().height(78.dp).clip(RoundedCornerShape(18.dp))
-      .background(if (playing) carInk().copy(.12f) else Color.Transparent)
+    Modifier
+      .fillMaxWidth()
+      .height(78.dp)
+      .clip(rowShape)
+      .background(if (playing) ink.copy(.13f) else Color.Transparent)
+      .then(if (playing) Modifier.border(BorderStroke(1.dp, accent.copy(.42f)), rowShape) else Modifier)
       .combinedClickable(onClick = play, onLongClick = { showMenu = true })
-      .padding(start = 12.dp),
-    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
+      .padding(start = if (playing) 8.dp else 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalAlignment = Alignment.CenterVertically,
   ) {
+    if (playing) {
+      Box(
+        Modifier
+          .width(3.5.dp)
+          .height(34.dp)
+          .clip(CircleShape)
+          .background(accent),
+      )
+    }
+    if (rank != null) {
+      val rankColor = when (rank) {
+        1 -> Color(0xFFE8A838)
+        2 -> Color(0xFF9FB2C6)
+        3 -> Color(0xFFD08358)
+        else -> ink.copy(.52f)
+      }
+      Text(
+        text = rank.toString(),
+        color = rankColor,
+        fontSize = 18.sp,
+        fontWeight = if (rank <= 3) FontWeight.Bold else FontWeight.SemiBold,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.width(26.dp),
+      )
+    }
     CarArt(track.img, 54.dp)
     Column(Modifier.weight(1f)) {
       CarText(track.name, 19, bold = true)
       CarText(listOf(track.singer, track.albumName).filter { it.isNotBlank() }.joinToString(" · "), 15, muted = true)
     }
-    if (playing) Icon(Icons.Rounded.GraphicEq, null, Modifier.size(24.dp))
-    CarText(track.interval, 16, muted = true)
+    if (playing) Icon(Icons.Rounded.GraphicEq, null, Modifier.size(24.dp), tint = accent)
+    if (track.interval.isNotBlank()) CarText(track.interval, 15, muted = true)
     CarAction(
       if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-      R.string.car_shell_favorite, 74.dp, liked = favorite,
+      R.string.car_shell_favorite, 68.dp, liked = favorite,
     ) {
       val added = AppGraph.playlistRepository.toggleFavorite(track)
       AppGraph.playbackManager.onTrackFavoritedInUi(track, added)
@@ -142,8 +221,8 @@ internal fun CarTracks(tracks: List<MusicTrack>, current: String?, favorites: Se
   if (tracks.isEmpty()) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CarText(stringResource(empty), 20, muted = true) }
   } else {
-    LazyColumn(Modifier.fillMaxSize()) {
-      items(tracks) { track ->
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      items(tracks, key = { "${it.source}|${it.id}" }) { track ->
         CarTrackRow(track, track.id == current, track.id in favorites) {
           AppGraph.playbackManager.playTrack(track, tracks)
         }
@@ -153,17 +232,46 @@ internal fun CarTracks(tracks: List<MusicTrack>, current: String?, favorites: Se
 }
 
 @Composable
-internal fun BrowseHeader(title: String, back: (() -> Unit)? = null, search: (() -> Unit)? = null) {
-  Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-    if (back != null) CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp, onClick = back)
+internal fun BrowseHeader(
+  title: String,
+  back: (() -> Unit)? = null,
+  onRefresh: (() -> Unit)? = null,
+  search: (() -> Unit)? = null,
+) {
+  val ink = carInk()
+  Row(
+    Modifier.fillMaxWidth().height(64.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    if (back != null) CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 58.dp, onClick = back)
     CarText(title, 28, bold = true, modifier = Modifier.weight(1f))
+    if (onRefresh != null) {
+      Box(
+        Modifier
+          .size(52.dp)
+          .clip(CircleShape)
+          .background(ink.copy(.08f))
+          .border(BorderStroke(1.dp, ink.copy(.10f)), CircleShape)
+          .clickable(onClick = onRefresh),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(Icons.Rounded.Refresh, null, Modifier.size(24.dp), tint = ink.copy(.88f))
+      }
+    }
     if (search != null) {
       Row(
-        Modifier.clip(CircleShape).background(carInk().copy(.08f)).clickable(onClick = search)
-          .padding(horizontal = 20.dp).height(54.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier
+          .clip(CircleShape)
+          .background(ink.copy(.09f))
+          .border(BorderStroke(1.dp, ink.copy(.12f)), CircleShape)
+          .clickable(onClick = search)
+          .padding(horizontal = 20.dp)
+          .height(52.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Icon(Icons.Rounded.Search, null)
+        Icon(Icons.Rounded.Search, null, tint = ink.copy(.85f))
         CarText(stringResource(R.string.car_shell_search), 17, muted = true)
       }
     }
@@ -171,13 +279,18 @@ internal fun BrowseHeader(title: String, back: (() -> Unit)? = null, search: (()
 }
 
 @Composable
-internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, preview: Boolean, modifier: Modifier) {
+internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, modifier: Modifier) {
   val repo = AppGraph.playlistRepository
   var category by rememberSaveable { mutableIntStateOf(0) }
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   var searching by rememberSaveable { mutableStateOf(false) }
-  val labels = listOf(R.string.car_shell_favorites, R.string.car_shell_recent, R.string.car_shell_downloads,
-    R.string.car_shell_local, R.string.car_shell_playlists)
+  val labels = listOf(
+    R.string.car_shell_favorites,
+    R.string.car_shell_recent,
+    R.string.car_shell_downloads,
+    R.string.car_shell_local,
+    R.string.car_shell_playlists,
+  )
   val lists by repo.userPlaylists.collectAsStateWithLifecycle()
   val counts by repo.playlistCounts.collectAsStateWithLifecycle()
   val userList = lists.firstOrNull { it.id == selected }
@@ -188,8 +301,9 @@ internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, preview:
     3 -> repo.localTracks.collectAsStateWithLifecycle().value
     else -> userList?.let { repo.getTracksSnapshot(it.id) }.orEmpty()
   }
-  Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    if (searching && preview) {
+  val ink = carInk()
+  Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    if (searching) {
       CarSearchPanel(state, favorites) { searching = false }
       return@Column
     }
@@ -197,11 +311,11 @@ internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, preview:
     BrowseHeader(
       userList?.name ?: stringResource(R.string.car_shell_library),
       back = if (userList == null) null else ({ selected = null }),
-      search = if (preview) ({ searching = true }) else null,
+      search = { searching = true },
     )
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        labels.take(if (preview) labels.size else 3).forEachIndexed { i, id ->
+        labels.forEachIndexed { i, id ->
           CarPill(stringResource(id), category == i) { category = i; selected = null }
         }
       }
@@ -209,17 +323,47 @@ internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, preview:
         AppGraph.playbackManager.playTrack(tracks.first(), tracks)
       }
     }
-    if (category == 4 && userList == null && lists.isNotEmpty()) {
-      LazyColumn(Modifier.fillMaxSize()) {
-        items(lists, key = { it.id }) { list ->
-          Row(Modifier.fillMaxWidth().clickable { selected = list.id }.height(76.dp), verticalAlignment = Alignment.CenterVertically) {
-            CarText(list.name, 20, bold = true, modifier = Modifier.weight(1f))
-            CarText(trackCountLabel(counts[list.id] ?: 0), 16, muted = true)
+    if (category == 4 && userList == null) {
+      if (lists.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CarText(stringResource(R.string.car_shell_empty), 20, muted = true)
+        }
+      } else {
+        val pairs = remember(lists) { lists.chunked(2) }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          items(pairs, key = { pair -> pair.joinToString("|") { it.id } }) { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+              pair.forEach { list ->
+                val coverUrl = remember(list.id, counts[list.id]) {
+                  repo.getTracksSnapshot(list.id).firstNotNullOfOrNull { it.img?.takeIf(String::isNotBlank) }
+                }
+                val cardShape = RoundedCornerShape(20.dp)
+                Row(
+                  Modifier
+                    .weight(1f)
+                    .height(88.dp)
+                    .clip(cardShape)
+                    .background(ink.copy(.08f))
+                    .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
+                    .clickable { selected = list.id }
+                    .padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                  CarArt(coverUrl, 64.dp)
+                  Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CarText(list.name, 19, bold = true)
+                    CarText(trackCountLabel(counts[list.id] ?: 0), 15, muted = true)
+                  }
+                }
+              }
+              if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
           }
         }
       }
     } else key(category, selected) {
-      CarTracks(if (preview) tracks else tracks.take(6), state.currentTrack?.id, favorites)
+      CarTracks(tracks, state.currentTrack?.id, favorites)
     }
   }
 }

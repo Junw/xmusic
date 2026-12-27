@@ -1,5 +1,6 @@
 package com.startips.xmusic
 
+import androidx.compose.ui.graphics.Color
 import com.startips.xmusic.data.car.groupTracksByAlbum
 import com.startips.xmusic.data.car.groupTracksByArtist
 import com.startips.xmusic.data.car.interleaveUniquePlaylists
@@ -12,6 +13,9 @@ import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.playback.PlaybackManager
+import com.startips.xmusic.ui.car.harmonizeCarPalette
+import com.startips.xmusic.ui.car.hslToColor
+import com.startips.xmusic.ui.car.rgbToHsl
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
@@ -112,5 +116,29 @@ class CarSearchUnitTest {
       if (src == "wy") listOf(pWy) else listOf(pTx)
     }.collect { last = it.playlists.size }
     assertEquals(2, last)
+  }
+
+  @Test fun harmonizesExtremeAlbumSeedsIntoReadableCockpitPalettes() {
+    // Pure black / white / neon covers must clamp into glare-free dark and light ranges.
+    val extremeSeeds = listOf(Color(0xFF000000), Color(0xFFFFFFFF), Color(0xFF00FF00), Color(0xFFFF0055))
+    for (seed in extremeSeeds) {
+      val darkPalette = harmonizeCarPalette(seed, dark = true)
+      val darkHsl = rgbToHsl(darkPalette.primary)
+      assertTrue("dark sat=${darkHsl[1]}", darkHsl[1] in 0.34f..0.72f)
+      assertTrue("dark lig=${darkHsl[2]}", darkHsl[2] in 0.40f..0.60f)
+
+      val lightPalette = harmonizeCarPalette(seed, dark = false)
+      val lightHsl = rgbToHsl(lightPalette.primary)
+      assertTrue("light sat=${lightHsl[1]}", lightHsl[1] in 0.28f..0.58f)
+      assertTrue("light lig=${lightHsl[2]}", lightHsl[2] in 0.50f..0.70f)
+    }
+
+    // Round-trip HSL conversion preserves color accurately.
+    val sample = Color(0xFF3A9B7E)
+    val hsl = rgbToHsl(sample)
+    val back = hslToColor(hsl[0], hsl[1], hsl[2])
+    assertEquals(sample.red, back.red, 0.02f)
+    assertEquals(sample.green, back.green, 0.02f)
+    assertEquals(sample.blue, back.blue, 0.02f)
   }
 }

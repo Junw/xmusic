@@ -1,9 +1,12 @@
 package com.startips.xmusic.ui.car
 
-import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -28,6 +32,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -37,7 +43,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import com.startips.xmusic.BuildConfig
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.core.util.PowerSaveMonitor
@@ -46,6 +53,12 @@ import com.startips.xmusic.data.storage.AppSettings
 import com.startips.xmusic.playback.PlayMode
 import com.startips.xmusic.playback.PlaybackUiState
 
+
+private val ART_PLACEHOLDER_BRUSH = Brush.linearGradient(
+  listOf(Color(0xFF4C8E9E), Color(0xFF335278), Color(0xFF4A3B66)),
+)
+
+internal val LocalCarAccent = compositionLocalOf { Color(0xFF5FA8D3) }
 
 @Composable
 internal fun carInk() = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color.White else Color(0xFF142336)
@@ -56,27 +69,28 @@ internal fun CarShell(
   favorites: Set<String>,
   settings: AppSettings,
   hasUpdate: Boolean = false,
-  latestVersion: String = "",
   onSettings: () -> Unit,
-  onUpdate: () -> Unit = {},
 ) {
   var tab by rememberSaveable { mutableStateOf(CarTab.Now) }
   var queue by rememberSaveable { mutableStateOf(false) }
   var focus by rememberSaveable { mutableStateOf(false) }
-  var simpleSettings by remember { mutableStateOf(false) }
   val holder = rememberSaveableStateHolder()
-  // Full interaction testing is confined to a debug AVD until a trusted
-  // parked-state provider is available. Never infer parking from speed.
-  val preview = BuildConfig.DEBUG && Build.HARDWARE in setOf("ranchu", "goldfish")
   val reduced = PowerSaveMonitor.rememberPowerSaveMode() || !settings.dynamicBg
   val ink = carInk()
   val dark = ink == Color.White
-  val accent = state.coverSeedColor?.takeIf { settings.dynamicCoverColor } ?: Color(0xFFCA874C)
+  val targetPalette = remember(state.coverSeedColor, settings.dynamicCoverColor, dark) {
+    val rawSeed = state.coverSeedColor?.takeIf { settings.dynamicCoverColor } ?: Color(0xFFCA874C)
+    harmonizeCarPalette(rawSeed, dark)
+  }
+  val animSpec = remember(reduced) { tween<Color>(durationMillis = if (reduced) 0 else 650) }
+  val orb0State = animateColorAsState(targetPalette.primary, animSpec, label = "car_orb0")
+  val orb1State = animateColorAsState(targetPalette.secondary, animSpec, label = "car_orb1")
+  val orb2State = animateColorAsState(targetPalette.tertiary, animSpec, label = "car_orb2")
+
   fun select(next: CarTab) {
     tab = next
     focus = false
   }
-  val settingsAction: () -> Unit = { if (preview) onSettings() else simpleSettings = true }
   BackHandler(enabled = focus || tab != CarTab.Now || queue) {
     when {
       focus -> focus = false
@@ -84,47 +98,15 @@ internal fun CarShell(
       else -> queue = false
     }
   }
-  if (simpleSettings) {
-    AlertDialog(
-      onDismissRequest = { simpleSettings = false },
-      title = { Text(stringResource(R.string.car_shell_settings)) },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          Text(stringResource(R.string.car_shell_restricted))
-          OutlinedButton(
-            onClick = {
-              simpleSettings = false
-              onUpdate()
-            },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-              if (hasUpdate && latestVersion.isNotBlank()) {
-                "${stringResource(R.string.setting_version)} · v$latestVersion"
-              } else {
-                stringResource(R.string.version_check_btn)
-              },
-            )
-          }
-        }
-      },
-      confirmButton = {
-        TextButton(onClick = { simpleSettings = false }) { Text(stringResource(R.string.car_shell_close)) }
-      },
-      dismissButton = {
-        TextButton(onClick = {
-          simpleSettings = false
-          AppGraph.settingsRepository.update { it.copy(carMode = false) }
-        }) { Text(stringResource(R.string.car_shell_exit)) }
-      },
-    )
-  }
-  CompositionLocalProvider(LocalContentColor provides ink) {
+  CompositionLocalProvider(
+    LocalContentColor provides ink,
+    LocalCarAccent provides targetPalette.primary,
+  ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-      val backdrop = remember(constraints.maxWidth, constraints.maxHeight, dark, accent) {
-        CarBackdrop(constraints.maxWidth, constraints.maxHeight, dark, accent)
+      val backdrop = remember(constraints.maxWidth, constraints.maxHeight, dark) {
+        CarBackdrop(constraints.maxWidth, constraints.maxHeight, dark) {
+          CarAmbientPalette(orb0State.value, orb1State.value, orb2State.value)
+        }
       }
       Spacer(Modifier.matchParentSize().drawWithCache { onDrawBehind { backdrop.paint(this) } })
       val insets = WindowInsets.safeDrawing.asPaddingValues()
@@ -136,7 +118,7 @@ internal fun CarShell(
       val space = if (wide) 24.dp else 10.dp
       Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space),
         horizontalArrangement = Arrangement.spacedBy(space)) {
-        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, settingsAction, hasUpdate = hasUpdate)
+        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, onSettings, hasUpdate = hasUpdate)
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           val now = tab == CarTab.Now
           val fraction = if (wide) .44f else .51f
@@ -144,17 +126,26 @@ internal fun CarShell(
           holder.SaveableStateProvider(tab.name) {
             when (tab) {
               CarTab.Now -> CarNowPlaying(
-                state, favorites, settings, body, fraction, wide, compact, preview, queue,
+                state, favorites, settings, body, fraction, wide, compact,
+                focus = focus,
+                queue = queue,
                 onQueue = { queue = it }, onFocus = { focus = !focus },
                 onLibrary = { select(CarTab.Library) }, onDiscover = { select(CarTab.Discover) },
               )
-              CarTab.Discover -> CarDiscover(state, favorites, preview, body, onSettings = settingsAction)
-              CarTab.Library -> CarLibrary(state, favorites, preview, body)
+              CarTab.Discover -> CarDiscover(state, favorites, body, onSettings = onSettings)
+              CarTab.Library -> CarLibrary(state, favorites, body)
             }
           }
+          val miniBarShape = RoundedCornerShape(34.dp)
           Box(
             Modifier.fillMaxWidth().height(if (wide) 94.dp else 74.dp)
-              .then(if (now) Modifier else Modifier.clip(RoundedCornerShape(34.dp)).background(ink.copy(.075f))),
+              .then(
+                if (now) Modifier
+                else Modifier
+                  .clip(miniBarShape)
+                  .background(ink.copy(if (dark) .095f else .065f))
+                  .border(BorderStroke(1.dp, ink.copy(if (dark) .14f else .10f)), miniBarShape),
+              ),
           ) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
               CarTransport(
@@ -241,18 +232,52 @@ internal fun CarText(text: String, size: Int, modifier: Modifier = Modifier, bol
 }
 
 @Composable
-internal fun CarArt(url: String?, side: Dp) {
-  Box(
-    Modifier.size(side).clip(RoundedCornerShape(12)).background(
-      Brush.linearGradient(listOf(Color(0xFF539DA1), Color(0xFF355479), Color(0xFF493A64))),
-    ), contentAlignment = Alignment.Center,
-  ) {
+internal fun CarArt(url: String?, side: Dp, elevated: Boolean = false) {
+  val shape = RoundedCornerShape(12)
+  val context = LocalContext.current
+  val px = with(LocalDensity.current) { side.roundToPx().coerceIn(96, 720) }
+  val request = remember(url, px) {
+    url?.takeIf { it.isNotBlank() }?.let {
+      ImageRequest.Builder(context)
+        .data(it)
+        .size(px)
+        .crossfade(180)
+        .build()
+    }
+  }
+  val ink = carInk()
+  val boxMod = Modifier
+    .size(side)
+    .then(
+      if (elevated) {
+        Modifier.shadow(
+          elevation = 22.dp,
+          shape = shape,
+          ambientColor = Color.Black.copy(alpha = 0.45f),
+          spotColor = Color.Black.copy(alpha = 0.55f),
+        )
+      } else {
+        Modifier
+      },
+    )
+    .clip(shape)
+    .background(ART_PLACEHOLDER_BRUSH)
+    .border(BorderStroke(1.dp, ink.copy(if (elevated) .18f else .08f)), shape)
+
+  Box(boxMod, contentAlignment = Alignment.Center) {
     if (side >= 140.dp) {
       CoastPlaceholder()
     } else {
       Icon(Icons.Rounded.GraphicEq, null, Modifier.size(side * .54f), tint = Color.White.copy(.75f))
     }
-    if (!url.isNullOrBlank()) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    if (request != null) {
+      AsyncImage(
+        model = request,
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize(),
+        contentScale = ContentScale.Crop,
+      )
+    }
   }
 }
 
