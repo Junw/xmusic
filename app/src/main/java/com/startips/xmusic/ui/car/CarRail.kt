@@ -1,17 +1,12 @@
 package com.startips.xmusic.ui.car
 
 import android.animation.ValueAnimator
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
@@ -19,7 +14,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -119,7 +113,7 @@ private fun Modifier.overflowBleed(bleed: Dp): Modifier = layout { measurable, c
 @Composable
 internal fun CarRail(
   tab: CarTab, reduced: Boolean, backdrop: CarBackdrop,
-  onTab: (CarTab) -> Unit, onSettings: () -> Unit,
+  onTab: (CarTab) -> Unit,
   hasUpdate: Boolean = false,
 ) {
   val ink = if (backdrop.dark) Color.White else Color(0xFF0C1017)
@@ -141,30 +135,20 @@ internal fun CarRail(
   DisposableEffect(controller) { onDispose { controller.stop() } }
   LaunchedEffect(tab, controller) { controller.release(tab.ordinal) }
 
-  // Apple iOS 26/27 split glass grammar: a sleek 3-tab Liquid Glass capsule
-  // paired with a smaller detached circular Liquid Glass orb for Settings below.
+  // Pure 3-tab Apple Liquid Glass navigation capsule (Settings lives cleanly in Library top-right).
   BoxWithConstraints(Modifier.fillMaxHeight().width(82.dp), contentAlignment = Alignment.Center) {
-    val compactRail = maxHeight < 470.dp
-    val orbSize = if (compactRail) 58.dp else 68.dp
-    val orbGap = if (compactRail) 12.dp else 16.dp
     val inset = 6.dp
-    val maxTabsHeight = (maxHeight - orbSize - orbGap - inset * 2).coerceAtLeast(192.dp)
-    val pitch = (maxTabsHeight / CarTab.entries.size).coerceIn(64.dp, 92.dp)
+    val maxTabsHeight = (maxHeight - inset * 2).coerceAtLeast(192.dp)
+    val pitch = (maxTabsHeight / CarTab.entries.size).coerceIn(72.dp, 100.dp)
     val capsuleHeight = pitch * CarTab.entries.size + inset * 2
 
-    Column(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(orbGap, Alignment.CenterVertically),
+    var capsuleOrigin by remember { mutableStateOf(Offset.Zero) }
+    Box(
+      modifier = Modifier
+        .width(82.dp)
+        .height(capsuleHeight)
+        .overflowBleed(bleed),
     ) {
-      // 1. Main 3-tab Liquid Glass capsule
-      var capsuleOrigin by remember { mutableStateOf(Offset.Zero) }
-      Box(
-        modifier = Modifier
-          .width(82.dp)
-          .height(capsuleHeight)
-          .overflowBleed(bleed),
-      ) {
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -292,7 +276,19 @@ internal fun CarRail(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
               ) {
-                Icon(icon, null, Modifier.size(26.dp), tint = tint)
+                Box {
+                  Icon(icon, null, Modifier.size(26.dp), tint = tint)
+                  if (hasUpdate && item == CarTab.Library) {
+                    Canvas(
+                      modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-2).dp)
+                        .size(7.dp),
+                    ) {
+                      drawCircle(Color(0xFFFF453A))
+                    }
+                  }
+                }
                 Text(
                   stringResource(item.label),
                   color = tint,
@@ -305,78 +301,7 @@ internal fun CarRail(
           }
         }
       }
-
-      // 2. Detached circular Liquid Glass Settings orb
-      var orbOrigin by remember { mutableStateOf(Offset.Zero) }
-      val orbInteraction = remember { MutableInteractionSource() }
-      val orbPressed by orbInteraction.collectIsPressedAsState()
-      val pressLift by animateFloatAsState(
-        targetValue = if (orbPressed && !simple) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
-        label = "settings_orb_lift",
-      )
-      Box(
-        modifier = Modifier
-          .size(orbSize)
-          .overflowBleed(bleed),
-        contentAlignment = Alignment.Center,
-      ) {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { orbOrigin = it.positionInRoot() },
-          contentAlignment = Alignment.Center,
-        ) {
-          Canvas(Modifier.matchParentSize()) {
-            if (trayGlass != null) {
-              trayGlass.drawOrb(this, backdrop, orbOrigin, bleedPx, pressLift)
-            } else {
-              drawOrbFallback(bleedPx, ink, backdrop.dark, pressLift)
-            }
-          }
-          Column(
-            modifier = Modifier
-              .size(orbSize)
-              .clip(CircleShape)
-              .clickable(
-                interactionSource = orbInteraction,
-                indication = null,
-                role = Role.Button,
-                onClick = onSettings,
-              )
-              .graphicsLayer {
-                val s = 1f + 0.06f * pressLift
-                scaleX = s
-                scaleY = s
-              },
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-          ) {
-            Box {
-              Icon(Icons.Rounded.Settings, null, Modifier.size(if (compactRail) 21.dp else 23.dp), tint = ink)
-              if (hasUpdate) {
-                Canvas(
-                  modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 3.dp, y = (-2).dp)
-                    .size(8.dp),
-                ) {
-                  drawCircle(Color(0xFFFF453A))
-                }
-              }
-            }
-            Text(
-              stringResource(R.string.car_shell_settings),
-              color = ink,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Medium,
-              maxLines = 1,
-            )
-          }
-        }
-      }
     }
-  }
 }
 
 private fun DrawScope.drawCapsuleFallback(
@@ -417,16 +342,4 @@ private fun DrawScope.drawCapsuleFallback(
     pos, bounds, round, alpha = z,
   )
   drawRoundRect(white.copy(.88f * z), pos, bounds, round, style = Stroke(1.6.dp.toPx()))
-}
-
-private fun DrawScope.drawOrbFallback(bleedPx: Float, ink: Color, dark: Boolean, pressLift: Float) {
-  val diameter = minOf(size.width, size.height) - bleedPx * 2f
-  val r = diameter * 0.5f + pressLift * 3.dp.toPx()
-  val white = Color.White
-  val fill = if (dark) white.copy(.13f + .06f * pressLift) else white.copy(.62f + .16f * pressLift)
-  drawCircle(fill, r, center)
-  drawCircle(white.copy(if (dark) .34f else .88f), r, center, style = Stroke(1.2.dp.toPx()))
-  if (pressLift > 0.01f) {
-    drawCircle(ink.copy(.04f * pressLift), r, center)
-  }
 }

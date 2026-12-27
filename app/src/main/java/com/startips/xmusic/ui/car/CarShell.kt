@@ -124,7 +124,7 @@ internal fun CarShell(
       val space = if (wide) 24.dp else 10.dp
       Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space),
         horizontalArrangement = Arrangement.spacedBy(space)) {
-        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, onSettings, hasUpdate = hasUpdate)
+        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, hasUpdate = hasUpdate)
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           val now = tab == CarTab.Now
           val fraction = if (wide) .44f else .51f
@@ -139,7 +139,7 @@ internal fun CarShell(
                 onLibrary = { select(CarTab.Library) }, onDiscover = { select(CarTab.Discover) },
               )
               CarTab.Discover -> CarDiscover(state, favorites, body, onSettings = onSettings)
-              CarTab.Library -> CarLibrary(state, favorites, body)
+              CarTab.Library -> CarLibrary(state, favorites, body, hasUpdate = hasUpdate, onSettings = onSettings)
             }
           }
           val miniBarShape = RoundedCornerShape(if (wide) 36.dp else 28.dp)

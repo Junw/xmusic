@@ -2,6 +2,7 @@ package com.startips.xmusic.ui.car
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -236,6 +237,8 @@ internal fun BrowseHeader(
   title: String,
   back: (() -> Unit)? = null,
   onRefresh: (() -> Unit)? = null,
+  onSettings: (() -> Unit)? = null,
+  hasUpdate: Boolean = false,
   search: (() -> Unit)? = null,
 ) {
   val ink = carInk()
@@ -259,6 +262,36 @@ internal fun BrowseHeader(
         Icon(Icons.Rounded.Refresh, null, Modifier.size(24.dp), tint = ink.copy(.88f))
       }
     }
+    if (onSettings != null) {
+      Box(
+        Modifier
+          .size(52.dp)
+          .clip(CircleShape)
+          .background(ink.copy(.08f))
+          .border(BorderStroke(1.dp, ink.copy(.10f)), CircleShape)
+          .clickable(onClick = onSettings),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box {
+          Icon(
+            Icons.Rounded.Settings,
+            stringResource(R.string.car_shell_settings),
+            Modifier.size(24.dp),
+            tint = ink.copy(.88f),
+          )
+          if (hasUpdate) {
+            Canvas(
+              modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 3.dp, y = (-2).dp)
+                .size(8.dp),
+            ) {
+              drawCircle(Color(0xFFFF453A))
+            }
+          }
+        }
+      }
+    }
     if (search != null) {
       Row(
         Modifier
@@ -279,7 +312,13 @@ internal fun BrowseHeader(
 }
 
 @Composable
-internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, modifier: Modifier) {
+internal fun CarLibrary(
+  state: PlaybackUiState,
+  favorites: Set<String>,
+  modifier: Modifier,
+  hasUpdate: Boolean = false,
+  onSettings: () -> Unit = {},
+) {
   val repo = AppGraph.playlistRepository
   var category by rememberSaveable { mutableIntStateOf(0) }
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -309,8 +348,10 @@ internal fun CarLibrary(state: PlaybackUiState, favorites: Set<String>, modifier
     }
     BackHandler(userList != null) { selected = null }
     BrowseHeader(
-      userList?.name ?: stringResource(R.string.car_shell_library),
+      title = userList?.name ?: stringResource(R.string.car_shell_library),
       back = if (userList == null) null else ({ selected = null }),
+      onSettings = if (userList == null) onSettings else null,
+      hasUpdate = hasUpdate,
       search = { searching = true },
     )
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

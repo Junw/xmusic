@@ -140,14 +140,6 @@ internal interface RailTrayGlass {
     pillHeight: Float,
     frame: RailFrame,
   )
-
-  fun drawOrb(
-    scope: DrawScope,
-    backdrop: CarBackdrop,
-    origin: Offset,
-    bleedPx: Float,
-    pressLift: Float,
-  )
 }
 
 internal interface RailLensEffect {
@@ -201,9 +193,6 @@ private class RefractiveTrayGlass : RailTrayGlass {
   private val capsuleShader = RuntimeShader(TRAY_CAPSULE_SHADER)
   private val capsulePaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.shader = capsuleShader }
 
-  private val orbShader = RuntimeShader(DETACHED_ORB_SHADER)
-  private val orbPaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.shader = orbShader }
-
   override fun drawCapsule(
     scope: DrawScope,
     backdrop: CarBackdrop,
@@ -219,22 +208,6 @@ private class RefractiveTrayGlass : RailTrayGlass {
     capsuleShader.setFloatUniform("pill", pillCenterY, pillHeight, frame.lift, frame.light)
     drawIntoCanvas {
       it.nativeCanvas.drawRect(0f, 0f, size.width, size.height, capsulePaint)
-    }
-  }
-
-  override fun drawOrb(
-    scope: DrawScope,
-    backdrop: CarBackdrop,
-    origin: Offset,
-    bleedPx: Float,
-    pressLift: Float,
-  ) = with(scope) {
-    orbShader.bindBackdrop(backdrop)
-    orbShader.setFloatUniform("origin", origin.x, origin.y)
-    orbShader.setFloatUniform("bounds", size.width, size.height, density, bleedPx)
-    orbShader.setFloatUniform("pressLift", pressLift)
-    drawIntoCanvas {
-      it.nativeCanvas.drawRect(0f, 0f, size.width, size.height, orbPaint)
     }
   }
 }
@@ -394,55 +367,6 @@ half4 main(float2 xy) {
             glass *= 1.0 - pShade;
         }
     }
-
-    float mask = 1.0 - smoothstep(-0.5, 0.5, d);
-    float outAlpha = mask + dropAlpha * (1.0 - mask);
-    return half4(clamp(glass, 0.0, 1.0) * mask, clamp(outAlpha, 0.0, 1.0));
-}
-"""
-
-// Pass 1b: Matching detached circular Liquid Glass orb for Settings (premultiplied transparent outside).
-private const val DETACHED_ORB_SHADER = BACKDROP_EVAL_AGSL + """
-uniform float2 origin;
-uniform float4 bounds; // (layerW, layerH, density, bleedPx)
-uniform float pressLift;
-
-half4 main(float2 xy) {
-    float dens = bounds.z;
-    float bleed = bounds.w / dens;
-    float2 layerDp = bounds.xy / dens;
-    float2 p = xy / dens;
-    float2 center = layerDp * 0.5;
-    float baseR = (min(layerDp.x, layerDp.y) - bleed * 2.0) * 0.5;
-    float r = baseR + pressLift * 3.5;
-    float2 q = p - center;
-    float dist = length(q);
-    float d = dist - r;
-
-    float shadowD = length(q - float2(0.0, 2.8 + pressLift * 1.8)) - r;
-    float dropAlpha = (1.0 - smoothstep(-1.0, 13.0 + pressLift * 3.5, shadowD)) * mix(0.11 + pressLift * 0.07, 0.34 + pressLift * 0.12, dark);
-    if (d > 1.2) return half4(0.0, 0.0, 0.0, dropAlpha);
-
-    float2 n = dist > 0.001 ? q / dist : float2(0.0, -1.0);
-    float depth = max(-d, 0.0);
-    float u = 1.0 - clamp(depth / 10.5, 0.0, 1.0);
-    float slope = u * u * (1.0 + 0.45 * u);
-    float2 refractedP = p - n * ((12.0 + pressLift * 7.0) * slope);
-    float3 glass = vibrantBackdrop(origin + refractedP * dens);
-
-    if (dark > 0.5) {
-        glass = mix(glass, float3(0.88, 0.94, 1.0), 0.095 + pressLift * 0.05);
-        glass += float3(0.025, 0.032, 0.042);
-    } else {
-        glass = mix(glass, float3(1.0), 0.38 + pressLift * 0.06);
-    }
-
-    float2 lightDir = normalize(float2(-0.56, -0.83));
-    float primaryArc = pow(max(dot(n, lightDir), 0.0), 2.4);
-    float secondaryArc = pow(max(dot(n, -lightDir), 0.0), 3.4);
-    float rimLine = 1.0 - smoothstep(0.0, 1.35, abs(depth - 0.85));
-    float rimStrength = mix(0.20, 0.16, dark) + primaryArc * mix(0.80, 0.56, dark) + secondaryArc * mix(0.48, 0.34, dark);
-    glass = mix(glass, float3(1.0), clamp(rimLine * rimStrength + pressLift * 0.08, 0.0, 0.96));
 
     float mask = 1.0 - smoothstep(-0.5, 0.5, d);
     float outAlpha = mask + dropAlpha * (1.0 - mask);
