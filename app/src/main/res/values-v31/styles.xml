@@ -1,9 +1,9 @@
 <resources>
-    <!-- Android 12+ platform SplashScreen attributes to prevent launcher icon flash before water-emergence overlay -->
+    <!-- Android 12+ platform SplashScreen attributes matching Concept C Ice Cyan winter splash -->
     <style name="Theme.App.Starting" parent="Theme.SplashScreen">
-        <item name="android:windowSplashScreenBackground">#F7FBF8</item>
+        <item name="android:windowSplashScreenBackground">#95D6F8</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_transparent</item>
-        <item name="windowSplashScreenBackground">#F7FBF8</item>
+        <item name="windowSplashScreenBackground">#95D6F8</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_transparent</item>
         <item name="postSplashScreenTheme">@style/AppTheme</item>
     </style>
