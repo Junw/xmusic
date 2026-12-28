@@ -39,6 +39,7 @@ import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.playback.PlaybackUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -139,28 +140,30 @@ internal fun CarDiscover(
     // 2. Refresh only missing or stale sections using bounded concurrency
     try {
       coroutineScope {
-        val plDeferred = if (playlistsFresh) null else activeSources.map { src ->
-          async {
-            try {
-              withCarSearchPermit { cache.fetchSongListPage(src, "", 1).list }
-            } catch (ce: CancellationException) {
-              throw ce
-            } catch (_: Exception) {
-              emptyList()
+        val plDeferred: List<Deferred<List<SongListItem>>>? =
+          if (playlistsFresh) null else activeSources.map { src ->
+            async {
+              try {
+                withCarSearchPermit { cache.fetchSongListPage(src, "", 1).list }
+              } catch (ce: CancellationException) {
+                throw ce
+              } catch (_: Exception) {
+                emptyList()
+              }
             }
           }
-        }
-        val boardDeferred = if (boardsFresh) null else activeSources.map { src ->
-          async {
-            try {
-              src to withCarSearchPermit { cache.fetchLeaderboards(src) }
-            } catch (ce: CancellationException) {
-              throw ce
-            } catch (_: Exception) {
-              src to emptyList()
+        val boardDeferred: List<Deferred<Pair<String, List<LeaderboardItem>>>>? =
+          if (boardsFresh) null else activeSources.map { src ->
+            async {
+              try {
+                src to withCarSearchPermit { cache.fetchLeaderboards(src) }
+              } catch (ce: CancellationException) {
+                throw ce
+              } catch (_: Exception) {
+                src to emptyList()
+              }
             }
           }
-        }
 
         val freshPlaylists = plDeferred?.awaitAll()?.let(::interleaveUniquePlaylists).orEmpty()
         val boardPairs = boardDeferred?.awaitAll() ?: boardLookups.map { it.first to it.second?.data.orEmpty() }
