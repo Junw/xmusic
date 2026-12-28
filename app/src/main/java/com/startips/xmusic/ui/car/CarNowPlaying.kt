@@ -229,7 +229,14 @@ private fun CarCoverFlowStage(
   val items = remember(state.queue, track) {
     if (state.queue.isNotEmpty()) state.queue else listOfNotNull(track)
   }
-  val activeIndex = if (state.queue.isNotEmpty()) state.currentIndex.coerceIn(state.queue.indices) else 0
+  val activeIndex = remember(items, track?.id, state.currentIndex) {
+    val byId = track?.id?.let { id -> items.indexOfFirst { it.id == id } } ?: -1
+    when {
+      byId in items.indices -> byId
+      state.currentIndex in items.indices -> state.currentIndex
+      else -> 0
+    }
+  }
 
   Column(modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
     // Minimal top bar: small playing song info on left, quality + back to split view on right
@@ -285,8 +292,8 @@ private fun CarCoverFlowStage(
 
     // Full-screen low-friction 3D CoverFlow gallery (zero recomposition during scroll!)
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-      val cardSide = minOf(maxHeight * 0.66f, maxWidth * 0.38f).coerceIn(220.dp, 460.dp)
-      val overlap = cardSide * 0.38f
+      val cardSide = minOf(maxHeight * 0.62f, maxWidth * 0.30f).coerceIn(220.dp, 420.dp)
+      val overlap = cardSide * 0.54f
       val stepDp = cardSide - overlap
       val sidePadding = ((maxWidth - cardSide) * 0.5f).coerceAtLeast(16.dp)
       val densityLocal = LocalDensity.current
@@ -294,14 +301,19 @@ private fun CarCoverFlowStage(
       val stepPx = with(densityLocal) { stepDp.toPx().coerceAtLeast(1f) }
 
       val listState = rememberLazyListState(initialFirstVisibleItemIndex = activeIndex)
+      LaunchedEffect(items.size, activeIndex) {
+        if (activeIndex in items.indices) {
+          listState.scrollToItem(activeIndex, 0)
+        }
+      }
       val snapLayoutInfoProvider = remember(listState) {
         SnapLayoutInfoProvider(listState, SnapPosition.Center)
       }
       val lowFrictionFling = remember(snapLayoutInfoProvider) {
         snapFlingBehavior(
           snapLayoutInfoProvider = snapLayoutInfoProvider,
-          // Low friction (0.34x) so a single effortless flick smoothly coasts across 10-20+ albums!
-          decayAnimationSpec = exponentialDecay(frictionMultiplier = 0.34f),
+          // Ultra-low friction (0.30x) so one effortless flick smoothly glides across 10-25+ albums!
+          decayAnimationSpec = exponentialDecay(frictionMultiplier = 0.30f),
           snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 340f),
         )
       }
@@ -340,7 +352,22 @@ private fun CarCoverFlowStage(
           key = { idx, song -> "${song.source}|${song.id}|$idx" },
         ) { index, song ->
           val isCurrentPlaying = song.id == track?.id
+          val isCenter = index == centerIndex
           val z = (1000 - abs(index - centerIndex)).toFloat()
+
+          fun computeNorm(): Float {
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo
+            val vpCenter = (info.viewportStartOffset + info.viewportEndOffset) * 0.5f
+            for (i in visible.indices) {
+              val v = visible[i]
+              if (v.index == index) {
+                return ((v.offset + v.size * 0.5f) - vpCenter) / stepPx
+              }
+            }
+            return (index - centerIndex).toFloat()
+          }
+
           Box(
             modifier = Modifier
               .width(cardSide)
@@ -352,31 +379,12 @@ private fun CarCoverFlowStage(
               modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                  val info = listState.layoutInfo
-                  val visible = info.visibleItemsInfo
-                  var norm = (index - centerIndex).toFloat()
-                  val vpCenter = (info.viewportStartOffset + info.viewportEndOffset) * 0.5f
-                  for (i in visible.indices) {
-                    val v = visible[i]
-                    if (v.index == index) {
-                      norm = ((v.offset + v.size * 0.5f) - vpCenter) / stepPx
-                      break
-                    }
-                  }
+                  val norm = computeNorm()
                   val absNorm = abs(norm)
-                  val s = when {
-                    absNorm <= 1f -> 1f - 0.17f * absNorm
-                    else -> (0.83f - 0.03f * (absNorm - 1f)).coerceAtLeast(0.70f)
-                  }
-                  scaleX = s
-                  scaleY = s
-                  // Classic Li Auto i6 3D CoverFlow: left cards angle +Y inward, right cards -Y inward
-                  val angleFrac = (absNorm / 1.12f).coerceIn(0f, 1f)
-                  rotationY = -sign(norm) * angleFrac * 42f
-                  // Give the giant center cover clean breathing room before flanking albums fan densely
-                  translationX = sign(norm) * (cardPx * 0.24f) * absNorm.coerceIn(0f, 1f)
-                  alpha = (1f - 0.09f * absNorm.coerceAtMost(4f)).coerceAtLeast(0.58f)
-                  cameraDistance = 14f * density
+                  // Spread side cards cleanly away from the giant flat center cover,
+                  // then fan densely (4-5 visible albums per side) just like Li Auto i6.
+                  translationX = sign(norm) * (cardPx * 0.27f) * absNorm.coerceIn(0f, 1f)
+                  alpha = (1f - 0.08f * absNorm.coerceAtMost(5f)).coerceAtLeast(0.58f)
                 }
                 .clickable(
                   interactionSource = remember { MutableInteractionSource() },
@@ -388,18 +396,37 @@ private fun CarCoverFlowStage(
                   onExitCoverFlow()
                 },
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+              verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
             ) {
-              CarArt(
-                url = song.img,
-                side = cardSide,
-                elevated = index == centerIndex,
-                crossfadeMs = 0,
-              )
+              // Apply 3D CoverFlow perspective ONLY to the album art so labels underneath stay crisp & level
+              Box(
+                modifier = Modifier.graphicsLayer {
+                  val norm = computeNorm()
+                  val absNorm = abs(norm)
+                  val s = when {
+                    absNorm <= 1f -> 1f - 0.20f * absNorm
+                    else -> (0.80f - 0.025f * (absNorm - 1f)).coerceAtLeast(0.68f)
+                  }
+                  scaleX = s
+                  scaleY = s
+                  val angleFrac = (absNorm / 0.92f).coerceIn(0f, 1f)
+                  rotationY = -sign(norm) * angleFrac * 46f
+                  cameraDistance = 12f * density
+                },
+              ) {
+                CarArt(
+                  url = song.img,
+                  side = cardSide,
+                  elevated = isCenter,
+                  crossfadeMs = 0,
+                )
+              }
               Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                modifier = Modifier
+                  .width(if (isCenter) cardSide else stepDp.coerceAtLeast(120.dp))
+                  .padding(horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
               ) {
                 Row(
                   verticalAlignment = Alignment.CenterVertically,
@@ -410,9 +437,9 @@ private fun CarCoverFlowStage(
                   }
                   Text(
                     text = song.name,
-                    color = if (index == centerIndex) ink else ink.copy(alpha = 0.80f),
-                    fontSize = (if (wide) 20 else 17).sp,
-                    fontWeight = if (index == centerIndex || isCurrentPlaying) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isCenter) ink else ink.copy(alpha = 0.84f),
+                    fontSize = (if (isCenter) (if (wide) 21 else 18) else (if (wide) 16 else 14)).sp,
+                    fontWeight = if (isCenter || isCurrentPlaying) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -421,8 +448,8 @@ private fun CarCoverFlowStage(
                 if (song.singer.isNotBlank()) {
                   Text(
                     text = song.singer,
-                    color = ink.copy(alpha = if (index == centerIndex) 0.72f else 0.52f),
-                    fontSize = (if (wide) 15 else 13).sp,
+                    color = ink.copy(alpha = if (isCenter) 0.72f else 0.52f),
+                    fontSize = (if (isCenter) (if (wide) 16 else 14) else (if (wide) 13 else 12)).sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
