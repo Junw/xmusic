@@ -92,6 +92,7 @@ private object CarDailyRecommendCache {
 internal fun CarDiscover(
   state: PlaybackUiState,
   favorites: Set<String>,
+  isActive: Boolean = true,
   modifier: Modifier,
   onSettings: () -> Unit,
 ) {
@@ -286,12 +287,12 @@ internal fun CarDiscover(
 
   Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
     if (searching) {
-      CarSearchPanel(state, favorites) { searching = false }
+      CarSearchPanel(state, favorites, isActive = isActive) { searching = false }
       return@Column
     }
 
     if (showDailyMix) {
-      BackHandler { showDailyMix = false }
+      BackHandler(enabled = isActive) { showDailyMix = false }
       CarDailyRecommendView(
         currentTrackId = state.currentTrack?.id,
         favorites = favorites,
@@ -303,7 +304,7 @@ internal fun CarDiscover(
 
     val openId = detailId
     if (openId != null) {
-      BackHandler { detailId = null }
+      BackHandler(enabled = isActive) { detailId = null }
       CarOnlineDetailView(
         title = detailTitle,
         source = detailSource,
@@ -317,7 +318,7 @@ internal fun CarDiscover(
     }
 
     if (showAllPlaylists) {
-      BackHandler { showAllPlaylists = false }
+      BackHandler(enabled = isActive) { showAllPlaylists = false }
       BrowseHeader(stringResource(R.string.car_shell_featured), back = { showAllPlaylists = false })
       // Sort (default / by heat) + Platform filter bar
       Row(

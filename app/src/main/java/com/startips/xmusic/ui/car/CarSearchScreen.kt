@@ -70,7 +70,12 @@ private enum class CarSearchTab(val labelRes: Int) {
 }
 
 @Composable
-internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, close: () -> Unit) {
+internal fun CarSearchPanel(
+  state: PlaybackUiState,
+  favorites: Set<String>,
+  isActive: Boolean = true,
+  close: () -> Unit,
+) {
   var query by rememberSaveable { mutableStateOf("") }
   var submitted by rememberSaveable { mutableStateOf("") }
   var activeTab by rememberSaveable { mutableStateOf(CarSearchTab.Songs) }
@@ -95,7 +100,7 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
   // Drill-down views inside search
   val pl = openedPlaylist
   if (pl != null) {
-    BackHandler { openedPlaylist = null }
+    BackHandler(enabled = isActive) { openedPlaylist = null }
     CarOnlineDetailView(
       title = pl.name,
       source = pl.source,
@@ -110,7 +115,7 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
 
   val artist = openedArtist
   if (artist != null) {
-    BackHandler { openedArtist = null }
+    BackHandler(enabled = isActive) { openedArtist = null }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(
         Modifier.fillMaxWidth().height(64.dp),
@@ -132,7 +137,7 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
 
   val album = openedAlbum
   if (album != null) {
-    BackHandler { openedAlbum = null }
+    BackHandler(enabled = isActive) { openedAlbum = null }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(
         Modifier.fillMaxWidth().height(64.dp),
@@ -155,7 +160,7 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
     return
   }
 
-  BackHandler(onBack = close)
+  BackHandler(enabled = isActive, onBack = close)
 
   // Auto-submit slightly after user stops typing for hands-free car convenience
   LaunchedEffect(query) {

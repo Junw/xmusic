@@ -341,6 +341,7 @@ internal fun BrowseHeader(
 internal fun CarLibrary(
   state: PlaybackUiState,
   favorites: Set<String>,
+  isActive: Boolean = true,
   modifier: Modifier,
   hasUpdate: Boolean = false,
   onSettings: () -> Unit = {},
@@ -455,10 +456,10 @@ internal fun CarLibrary(
   val ink = carInk()
   Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
     if (searching) {
-      CarSearchPanel(state, favorites) { searching = false }
+      CarSearchPanel(state, favorites, isActive = isActive) { searching = false }
       return@Column
     }
-    BackHandler(userList != null) { selected = null }
+    BackHandler(enabled = isActive && userList != null) { selected = null }
     BrowseHeader(
       title = userList?.name ?: stringResource(R.string.car_shell_library),
       back = if (userList == null) null else ({ selected = null }),
