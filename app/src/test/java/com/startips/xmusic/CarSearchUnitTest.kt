@@ -1,10 +1,15 @@
 package com.startips.xmusic
 
 import androidx.compose.ui.graphics.Color
+import com.startips.xmusic.data.car.filterAndSortPlaylists
+import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.groupTracksByAlbum
 import com.startips.xmusic.data.car.groupTracksByArtist
 import com.startips.xmusic.data.car.interleaveUniquePlaylists
 import com.startips.xmusic.data.car.interleaveUniqueTracks
+import com.startips.xmusic.data.car.isDifferentCalendarDay
+import com.startips.xmusic.data.car.parsePlayCountHeat
+import com.startips.xmusic.data.car.peekQueueTrack
 import com.startips.xmusic.data.car.pickDiverseBoards
 import com.startips.xmusic.data.car.sameRecording
 import com.startips.xmusic.data.car.searchCarMusic
@@ -13,6 +18,9 @@ import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.playback.PlaybackManager
+import com.startips.xmusic.playback.PlaybackUiState
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import com.startips.xmusic.ui.car.harmonizeCarPalette
 import com.startips.xmusic.ui.car.hslToColor
 import com.startips.xmusic.ui.car.rgbToHsl
@@ -140,5 +148,44 @@ class CarSearchUnitTest {
     assertEquals(sample.red, back.red, 0.02f)
     assertEquals(sample.green, back.green, 0.02f)
     assertEquals(sample.blue, back.blue, 0.02f)
+  }
+
+  @Test fun parsesFormatsFiltersAndSortsPlaylistHeatCorrectly() {
+    assertEquals(128_500_000L, parsePlayCountHeat("1.285亿"))
+    assertEquals(542_000L, parsePlayCountHeat("54.2万"))
+    assertEquals(12_345L, parsePlayCountHeat("12,345"))
+    assertEquals(3_400L, parsePlayCountHeat("3.4k"))
+    assertEquals(0L, parsePlayCountHeat(null))
+    assertEquals("1.3亿", formatPlayCountBadge("1.285亿"))
+    assertEquals("54.2万", formatPlayCountBadge("542000"))
+    assertEquals("8560", formatPlayCountBadge("8560"))
+    assertNull(formatPlayCountBadge(""))
+
+    val p1 = SongListItem(id = "1", name = "A", author = "", img = null, playCount = "12万", source = "wy")
+    val p2 = SongListItem(id = "2", name = "B", author = "", img = null, playCount = "1.5亿", source = "tx")
+    val p3 = SongListItem(id = "3", name = "C", author = "", img = null, playCount = "85万", source = "wy")
+    assertEquals(listOf(p2, p3, p1), filterAndSortPlaylists(listOf(p1, p2, p3), null, sortByHeat = true))
+    assertEquals(listOf(p3, p1), filterAndSortPlaylists(listOf(p1, p2, p3), "wy", sortByHeat = true))
+    assertEquals(listOf(p1, p3), filterAndSortPlaylists(listOf(p1, p2, p3), "wy", sortByHeat = false))
+  }
+
+  @Test fun detectsDifferentCalendarDayAndPeeksQueueTracks() {
+    val zone = ZoneOffset.UTC
+    val day1Evening = ZonedDateTime.of(2026, 12, 27, 23, 55, 0, 0, zone).toInstant().toEpochMilli()
+    val day2Morning = ZonedDateTime.of(2026, 12, 28, 0, 5, 0, 0, zone).toInstant().toEpochMilli()
+    val day2Later = ZonedDateTime.of(2026, 12, 28, 18, 0, 0, 0, zone).toInstant().toEpochMilli()
+    assertTrue(isDifferentCalendarDay(null, day2Morning, zone))
+    assertTrue(isDifferentCalendarDay(day1Evening, day2Morning, zone))
+    assertFalse(isDifferentCalendarDay(day2Morning, day2Later, zone))
+
+    val a = song("wy").copy(id = "a")
+    val b = song("tx").copy(id = "b")
+    val c = song("kw").copy(id = "c")
+    val nextUp = song("kg").copy(id = "later")
+    val uiState = PlaybackUiState(currentTrack = b, queue = listOf(a, b, c), currentIndex = 1, playLaterQueue = listOf(nextUp))
+    assertEquals(b, peekQueueTrack(uiState, 0))
+    assertEquals(nextUp, peekQueueTrack(uiState, 1))
+    assertEquals(c, peekQueueTrack(uiState, 2))
+    assertEquals(a, peekQueueTrack(uiState, -1))
   }
 }

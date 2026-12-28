@@ -112,14 +112,18 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
   if (artist != null) {
     BackHandler { openedArtist = null }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-        CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp) { openedArtist = null }
-        CarText(artist.name, 26, bold = true, modifier = Modifier.weight(1f))
+      Row(
+        Modifier.fillMaxWidth().height(64.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp) { openedArtist = null }
         if (artist.tracks.isNotEmpty()) {
           CarPill(stringResource(R.string.car_shell_all), true) {
             AppGraph.playbackManager.playTrack(artist.tracks.first(), artist.tracks)
           }
         }
+        CarText(artist.name, 26, bold = true, modifier = Modifier.weight(1f))
       }
       CarTracks(artist.tracks, state.currentTrack?.id, favorites)
     }
@@ -130,16 +134,20 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
   if (album != null) {
     BackHandler { openedAlbum = null }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-        CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp) { openedAlbum = null }
-        Column(Modifier.weight(1f)) {
-          CarText(album.name, 24, bold = true)
-          if (album.artist.isNotBlank()) CarText(album.artist, 15, muted = true)
-        }
+      Row(
+        Modifier.fillMaxWidth().height(64.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp) { openedAlbum = null }
         if (album.tracks.isNotEmpty()) {
           CarPill(stringResource(R.string.car_shell_all), true) {
             AppGraph.playbackManager.playTrack(album.tracks.first(), album.tracks)
           }
+        }
+        Column(Modifier.weight(1f)) {
+          CarText(album.name, 24, bold = true)
+          if (album.artist.isNotBlank()) CarText(album.artist, 15, muted = true)
         }
       }
       CarTracks(album.tracks, state.currentTrack?.id, favorites)

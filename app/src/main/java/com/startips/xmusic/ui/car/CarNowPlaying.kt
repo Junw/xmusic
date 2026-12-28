@@ -1,33 +1,27 @@
 package com.startips.xmusic.ui.car
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
+import com.startips.xmusic.data.car.peekQueueTrack
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
 import com.startips.xmusic.playback.PlaybackProgressState
@@ -61,6 +56,8 @@ import com.startips.xmusic.ui.dialog.resolveDetailedFormatSummary
 import com.startips.xmusic.ui.dialog.resolveSimpleQualityBadge
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private const val VERTICAL_PAGER_ORIGIN = Int.MAX_VALUE / 2
 
 @Composable
 internal fun CarNowPlaying(
@@ -102,14 +99,26 @@ internal fun CarNowPlaying(
     }
     return
   }
+  if (focus && !compact) {
+    CarCoverFlowStage(
+      state = state,
+      settings = settings,
+      wide = wide,
+      modifier = modifier,
+      onOpenQuality = { quality = true },
+      onExitCoverFlow = onFocus,
+      onLibrary = onLibrary,
+      onDiscover = onDiscover,
+    )
+    return
+  }
   Row(modifier) {
     BoxWithConstraints(Modifier.fillMaxWidth(if (compact) 1f else fraction).fillMaxHeight().padding(horizontal = 14.dp)) {
       val side = minOf(maxWidth * .79f, maxHeight - if (wide) 168.dp else 132.dp).coerceIn(60.dp, 350.dp)
       Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
           CarSwipeableArtwork(
-            trackId = track?.id,
-            imgUrl = track?.img,
+            state = state,
             side = side,
             enabled = track != null,
             onNext = { AppGraph.playbackManager.playNext() },
@@ -148,24 +157,26 @@ internal fun CarNowPlaying(
     Column(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp)) {
       Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Row(Modifier.clip(CircleShape).background(ink.copy(.08f)).padding(4.dp)) {
           CarPill(stringResource(R.string.car_shell_lyrics), !queue) { onQueue(false) }
           CarPill(stringResource(R.string.car_shell_queue), queue) { onQueue(true) }
         }
-        Box(
+        Row(
           Modifier
             .clip(CircleShape)
-            .background(if (focus) ink.copy(.16f) else Color.Transparent),
+            .background(ink.copy(.10f))
+            .border(BorderStroke(1.dp, ink.copy(.14f)), CircleShape)
+            .clickable(onClick = onFocus)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 18.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          CarAction(
-            icon = if (focus) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-            label = R.string.car_shell_focus,
-            size = 58.dp,
-            onClick = onFocus,
-          )
+          Icon(Icons.Rounded.ViewCarousel, null, Modifier.size(24.dp), tint = ink)
+          CarText(stringResource(R.string.car_shell_coverflow), 16, bold = true)
         }
       }
       Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -188,95 +199,258 @@ internal fun CarNowPlaying(
   }
 }
 
-// Swipe UP on album artwork -> next track; swipe DOWN -> previous track,
-// with rubber-band drag follow and directional vertical slide + scale animation.
+// Li Auto i6 inspired horizontal CoverFlow album carousel:
+// Center cover magnified + flanking albums smoothly peeking with 3D perspective & inertia swipe.
+@Composable
+private fun CarCoverFlowStage(
+  state: PlaybackUiState,
+  settings: AppSettings,
+  wide: Boolean,
+  modifier: Modifier,
+  onOpenQuality: () -> Unit,
+  onExitCoverFlow: () -> Unit,
+  onLibrary: () -> Unit,
+  onDiscover: () -> Unit,
+) {
+  val track = state.currentTrack
+  val ink = carInk()
+  val scope = rememberCoroutineScope()
+  val queue = state.queue
+  val hasQueue = queue.isNotEmpty()
+  val activeIndex = if (hasQueue) state.currentIndex.coerceIn(queue.indices) else 0
+
+  Column(modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Top bar: track info + quality badge on left, exit CoverFlow button on right
+    Row(
+      Modifier.fillMaxWidth().height(58.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Column(Modifier.weight(1f)) {
+        CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 28 else 22, bold = true)
+        val sub = when {
+          state.errorMessage != null -> state.errorMessage
+          state.isLoadingUrl || state.isBuffering -> stringResource(R.string.car_shell_loading)
+          track != null -> track.singer
+          else -> stringResource(R.string.car_shell_start)
+        }
+        CarText(sub, if (wide) 18 else 15, muted = true)
+      }
+      if (track != null) {
+        val source = if (track.isLocal) "local" else state.resolvedSource ?: track.source
+        val name = stringResource(sourceDisplayNameRes(source))
+        val badge = resolveSimpleQualityBadge(state, settings.playQuality)
+        CarPill("$name · $badge", false, enabled = !track.isLocal, onClick = onOpenQuality)
+      }
+      Row(
+        Modifier
+          .clip(CircleShape)
+          .background(ink.copy(.14f))
+          .border(BorderStroke(1.dp, ink.copy(.20f)), CircleShape)
+          .clickable(onClick = onExitCoverFlow)
+          .heightIn(min = 52.dp)
+          .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(Icons.Rounded.FullscreenExit, null, Modifier.size(24.dp), tint = ink)
+        CarText(stringResource(R.string.car_shell_exit_coverflow), 16, bold = true)
+      }
+    }
+
+    if (track == null) {
+      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+          CarText(stringResource(R.string.car_shell_start), 22, bold = true)
+          Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            CarPill(stringResource(R.string.car_shell_discover), true, onClick = onDiscover)
+            CarPill(stringResource(R.string.car_shell_library), false, onClick = onLibrary)
+          }
+        }
+      }
+      return@Column
+    }
+
+    // Center stage: smooth horizontal album CoverFlow carousel
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+      val cardSide = minOf(maxHeight * 0.78f, maxWidth * 0.34f).coerceIn(170.dp, 340.dp)
+      val sidePadding = ((maxWidth - cardSide) / 2f).coerceAtLeast(16.dp)
+      val pageCount = if (hasQueue) queue.size else 1
+      val pagerState = rememberPagerState(initialPage = activeIndex, pageCount = { pageCount })
+      var lastSyncedIdx by remember { mutableIntStateOf(activeIndex) }
+
+      // External playback change (e.g. track finished or Prev/Next button) -> smoothly scroll carousel
+      LaunchedEffect(activeIndex, pageCount) {
+        if (activeIndex != lastSyncedIdx && activeIndex in 0 until pageCount) {
+          lastSyncedIdx = activeIndex
+          if (pagerState.currentPage != activeIndex) {
+            pagerState.animateScrollToPage(activeIndex)
+          }
+        }
+      }
+
+      // User horizontal swipe settled -> switch playback to the centered album
+      LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { settled ->
+          if (hasQueue && settled != lastSyncedIdx && settled in queue.indices) {
+            lastSyncedIdx = settled
+            AppGraph.playbackManager.playFromQueueIndex(settled)
+          }
+        }
+      }
+
+      HorizontalPager(
+        state = pagerState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = sidePadding),
+        pageSize = PageSize.Fixed(cardSide),
+        pageSpacing = if (wide) 22.dp else 14.dp,
+        beyondViewportPageCount = 2,
+      ) { page ->
+        val item = if (hasQueue) queue[page] else track
+        val isCentered = page == pagerState.currentPage
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+              val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+              val absOff = abs(pageOffset).coerceIn(0f, 2f)
+              val scale = (1f - 0.22f * absOff.coerceAtMost(1.2f)).coerceAtLeast(0.72f)
+              scaleX = scale
+              scaleY = scale
+              alpha = (1f - 0.42f * absOff.coerceAtMost(1.2f)).coerceAtLeast(0.42f)
+              rotationY = (-pageOffset.coerceIn(-1.5f, 1.5f) * 18f)
+              cameraDistance = 14f * density
+            }
+            .clickable {
+              if (page != pagerState.currentPage) {
+                scope.launch { pagerState.animateScrollToPage(page) }
+              }
+            },
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+        ) {
+          CarArt(item.img, cardSide, elevated = isCentered)
+          Text(
+            text = item.name,
+            color = ink.copy(alpha = if (isCentered) 1f else 0.72f),
+            fontSize = (if (wide) 19 else 16).sp,
+            fontWeight = if (isCentered) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      }
+    }
+
+    // Synchronized 2-line cockpit lyric ribbon + full-width draggable progress bar
+    CarCoverFlowLyricRibbon(state = state, wide = wide, onClick = onExitCoverFlow)
+    Box(Modifier.fillMaxWidth().padding(horizontal = if (wide) 48.dp else 16.dp)) {
+      Column(Modifier.fillMaxWidth()) {
+        CarProgress(track.durationSec)
+      }
+    }
+  }
+}
+
+@Composable
+private fun CarCoverFlowLyricRibbon(
+  state: PlaybackUiState,
+  wide: Boolean,
+  onClick: () -> Unit,
+) {
+  val index by AppGraph.playbackManager.activeLyricIndex.collectAsStateWithLifecycle()
+  val lines = state.lyrics
+  val ink = carInk()
+  val activeLine = if (lines.isNotEmpty()) lines[index.coerceIn(lines.indices)].text else ""
+  val nextLine = if (lines.isNotEmpty()) lines.getOrNull(index.coerceIn(lines.indices) + 1)?.text.orEmpty() else ""
+  if (activeLine.isBlank()) return
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(14.dp))
+      .clickable(onClick = onClick)
+      .padding(horizontal = 24.dp, vertical = 4.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Text(
+      text = activeLine,
+      color = ink,
+      fontSize = (if (wide) 28 else 22).sp,
+      lineHeight = (if (wide) 36 else 28).sp,
+      fontWeight = FontWeight.Bold,
+      textAlign = TextAlign.Center,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    if (nextLine.isNotBlank()) {
+      Text(
+        text = nextLine,
+        color = ink.copy(alpha = 0.54f),
+        fontSize = (if (wide) 19 else 16).sp,
+        lineHeight = (if (wide) 24 else 21).sp,
+        fontWeight = FontWeight.Medium,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+// Infinite smooth vertical album swipe using native Compose VerticalPager:
+// Zero top/bottom clamping wall, 1:1 finger tracking, live next/prev album cover peek.
 @Composable
 private fun CarSwipeableArtwork(
-  trackId: String?,
-  imgUrl: String?,
+  state: PlaybackUiState,
   side: Dp,
   enabled: Boolean,
   onNext: () -> Unit,
   onPrev: () -> Unit,
 ) {
-  val scope = rememberCoroutineScope()
-  val density = LocalDensity.current
-  val thresholdPx = with(density) { 52.dp.toPx() }
-  val maxDragPx = with(density) { (side * 0.42f).toPx().coerceAtLeast(80f) }
-  val dragOffset = remember { Animatable(0f) }
-  // +1 = next (slide up), -1 = previous (slide down)
-  var slideDir by remember { mutableIntStateOf(1) }
+  val pagerState = rememberPagerState(initialPage = VERTICAL_PAGER_ORIGIN, pageCount = { Int.MAX_VALUE })
+  var syncedPage by remember { mutableIntStateOf(VERTICAL_PAGER_ORIGIN) }
   val latestNext by rememberUpdatedState(onNext)
   val latestPrev by rememberUpdatedState(onPrev)
 
-  Box(
-    modifier = Modifier
-      .size(side)
-      .pointerInput(enabled, thresholdPx, maxDragPx) {
-        if (!enabled) return@pointerInput
-        detectVerticalDragGestures(
-          onDragCancel = {
-            scope.launch {
-              dragOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
-            }
-          },
-          onDragEnd = {
-            val offset = dragOffset.value
-            when {
-              offset <= -thresholdPx -> {
-                slideDir = 1
-                scope.launch { dragOffset.snapTo(0f) }
-                latestNext()
-              }
-              offset >= thresholdPx -> {
-                slideDir = -1
-                scope.launch { dragOffset.snapTo(0f) }
-                latestPrev()
-              }
-              else -> {
-                scope.launch {
-                  dragOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
-                }
-              }
-            }
-          },
-        ) { change, dragAmount ->
-          change.consume()
-          val raw = dragOffset.value + dragAmount * 0.78f
-          val clamped = raw.coerceIn(-maxDragPx, maxDragPx)
-          scope.launch { dragOffset.snapTo(clamped) }
-        }
-      },
-    contentAlignment = Alignment.Center,
-  ) {
-    AnimatedContent(
-      targetState = trackId to imgUrl,
-      transitionSpec = {
-        val dir = if (slideDir >= 0) 1 else -1
-        (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { fullHeight -> dir * (fullHeight * 0.45f).toInt() } +
-          fadeIn(tween(200)) +
-          scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.92f)) togetherWith
-          (slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { fullHeight -> -dir * (fullHeight * 0.45f).toInt() } +
-            fadeOut(tween(180)) +
-            scaleOut(tween(220, easing = FastOutSlowInEasing), targetScale = 0.92f))
-      },
-      label = "car_artwork_swipe",
-    ) { (_, url) ->
-      Box(
-        modifier = Modifier.graphicsLayer {
-          val off = dragOffset.value
-          if (off != 0f) {
-            val frac = (abs(off) / maxDragPx).coerceIn(0f, 1f)
-            translationY = off
-            val s = 1f - 0.07f * frac
+  LaunchedEffect(pagerState, enabled) {
+    if (!enabled) return@LaunchedEffect
+    snapshotFlow { pagerState.settledPage }.collect { settled ->
+      val delta = settled - syncedPage
+      if (delta != 0) {
+        syncedPage = settled
+        if (delta > 0) latestNext() else latestPrev()
+      }
+    }
+  }
+
+  VerticalPager(
+    state = pagerState,
+    modifier = Modifier.size(side),
+    userScrollEnabled = enabled,
+    beyondViewportPageCount = 1,
+  ) { page ->
+    val relative = page - syncedPage
+    val previewTrack = peekQueueTrack(state, relative)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer {
+          val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+          val absOff = abs(pageOffset).coerceIn(0f, 1f)
+          if (absOff > 0.001f) {
+            val s = 1f - 0.10f * absOff
             scaleX = s
             scaleY = s
-            alpha = 1f - 0.22f * frac
+            alpha = 1f - 0.32f * absOff
           }
         },
-      ) {
-        CarArt(url, side, elevated = true)
-      }
+      contentAlignment = Alignment.Center,
+    ) {
+      CarArt(previewTrack?.img, side, elevated = relative == 0)
     }
   }
 }
@@ -420,16 +594,16 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Bo
       modifier = Modifier.fillMaxSize(),
       contentPadding = PaddingValues(vertical = edgePad),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(if (wide) 18.dp else 10.dp),
+      verticalArrangement = Arrangement.spacedBy(if (wide) 22.dp else 14.dp),
     ) {
       itemsIndexed(lines, key = { idx, line -> "${line.time}_$idx" }) { idx, line ->
         val dist = abs(idx - current)
         val active = dist == 0
         val lineAlpha = when (dist) {
           0 -> 1f
-          1 -> 0.50f
-          2 -> 0.30f
-          else -> 0.16f
+          1 -> 0.58f
+          2 -> 0.36f
+          else -> 0.18f
         }
         val translation = if (showTranslation) {
           line.extendedLyrics.firstOrNull()?.takeIf { it.isNotBlank() }
@@ -443,13 +617,13 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Bo
             .clickable { AppGraph.playbackManager.seekTo(line.time / 1000.0) }
             .padding(horizontal = 12.dp, vertical = 6.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(4.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           Text(
             text = line.text,
             color = ink.copy(alpha = lineAlpha),
-            fontSize = (if (active) (if (wide) 31 else 23) else (if (wide) 23 else 17)).sp,
-            lineHeight = (if (active) (if (wide) 40 else 30) else (if (wide) 31 else 23)).sp,
+            fontSize = (if (active) (if (wide) 38 else 30) else (if (wide) 28 else 22)).sp,
+            lineHeight = (if (active) (if (wide) 48 else 38) else (if (wide) 36 else 30)).sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             textAlign = TextAlign.Center,
             maxLines = 3,
@@ -458,9 +632,9 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Bo
           if (translation != null) {
             Text(
               text = translation,
-              color = ink.copy(alpha = lineAlpha * 0.78f),
-              fontSize = (if (wide) 18 else 14).sp,
-              lineHeight = (if (wide) 24 else 19).sp,
+              color = ink.copy(alpha = lineAlpha * 0.82f),
+              fontSize = (if (wide) 22 else 17).sp,
+              lineHeight = (if (wide) 28 else 22).sp,
               fontWeight = FontWeight.Normal,
               textAlign = TextAlign.Center,
               maxLines = 2,

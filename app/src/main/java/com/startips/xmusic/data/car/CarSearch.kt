@@ -3,6 +3,7 @@ package com.startips.xmusic.data.car
 import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
+import com.startips.xmusic.playback.PlaybackUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -10,8 +11,11 @@ import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 // Shared across query changes. Cancelling a coroutine cannot stop a synchronous SDK call.
 private val searchPermits = Semaphore(3)
@@ -214,4 +218,86 @@ internal fun pickDiverseBoards(batches: List<List<LeaderboardItem>>, maxCount: I
     }
   }
   return result
+}
+
+private val HEAT_NUM_REGEX = Regex("""([0-9]+(?:\.[0-9]+)?)""")
+
+// Parses Chinese/international playlist play count strings ("128.5万", "1.2亿", "54,321", "3.4k", "1.2M")
+// into a sortable numeric heat score.
+internal fun parsePlayCountHeat(raw: String?): Long {
+  val clean = raw?.trim()?.replace(",", "")?.replace("+", "")?.lowercase(Locale.ROOT).orEmpty()
+  if (clean.isEmpty()) return 0L
+  val match = HEAT_NUM_REGEX.find(clean) ?: return 0L
+  val base = match.groupValues[1].toDoubleOrNull() ?: return 0L
+  val multiplier = when {
+    "亿" in clean -> 100_000_000.0
+    "万" in clean || "w" in clean -> 10_000.0
+    "m" in clean -> 1_000_000.0
+    "k" in clean -> 1_000.0
+    else -> 1.0
+  }
+  return (base * multiplier).roundToLong().coerceAtLeast(0L)
+}
+
+// Formats a clean compact cockpit badge label for playlist heat (e.g. "128.5万", "1.2亿", "8560").
+internal fun formatPlayCountBadge(raw: String?): String? {
+  val heat = parsePlayCountHeat(raw)
+  if (heat <= 0L) return null
+  return when {
+    heat >= 100_000_000L -> String.format(Locale.US, "%.1f亿", heat / 100_000_000.0).removeSuffix(".0亿").let {
+      if (it.endsWith("亿")) it else "${it}亿"
+    }
+    heat >= 10_000L -> {
+      val wan = heat / 10_000.0
+      if (wan >= 100.0) "${wan.roundToLong()}万"
+      else String.format(Locale.US, "%.1f万", wan).replace(".0万", "万")
+    }
+    else -> heat.toString()
+  }
+}
+
+// Filters playlists by optional platform source and optionally sorts descending by heat.
+internal fun filterAndSortPlaylists(
+  playlists: List<SongListItem>,
+  sourceFilter: String?,
+  sortByHeat: Boolean,
+): List<SongListItem> {
+  val filtered = if (sourceFilter.isNullOrBlank()) {
+    playlists
+  } else {
+    playlists.filter { it.source.equals(sourceFilter, ignoreCase = true) }
+  }
+  return if (sortByHeat) {
+    filtered.sortedByDescending { parsePlayCountHeat(it.playCount) }
+  } else {
+    filtered
+  }
+}
+
+// Returns true when `lastUpdatedMs` is null or falls on an earlier local calendar day than `nowMs`.
+internal fun isDifferentCalendarDay(
+  lastUpdatedMs: Long?,
+  nowMs: Long,
+  zoneId: ZoneId = ZoneId.systemDefault(),
+): Boolean {
+  if (lastUpdatedMs == null || lastUpdatedMs <= 0L) return true
+  if (lastUpdatedMs > nowMs) return false
+  val lastDay = Instant.ofEpochMilli(lastUpdatedMs).atZone(zoneId).toLocalDate()
+  val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+  return lastDay.isBefore(today)
+}
+
+// Peeks the upcoming or previous track relative to the current playback position for smooth cover transitions.
+internal fun peekQueueTrack(state: PlaybackUiState, delta: Int): MusicTrack? {
+  if (delta == 0) return state.currentTrack
+  if (delta > 0 && state.playLaterQueue.isNotEmpty()) {
+    val laterIdx = delta - 1
+    if (laterIdx < state.playLaterQueue.size) return state.playLaterQueue[laterIdx]
+  }
+  val queue = state.queue
+  if (queue.isEmpty()) return state.currentTrack
+  val base = if (state.currentIndex in queue.indices) state.currentIndex else 0
+  val adjustedDelta = if (delta > 0 && state.playLaterQueue.isNotEmpty()) delta - state.playLaterQueue.size else delta
+  val target = ((base + adjustedDelta) % queue.size + queue.size) % queue.size
+  return queue[target]
 }

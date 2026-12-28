@@ -57,6 +57,23 @@
   <string name="car_search_history">搜索历史</string>
   <string name="car_search_hot">热门搜索</string>
   <string name="car_search_clear">清空</string>
+  <string name="car_discover_sort_default">默认推荐</string>
+  <string name="car_discover_sort_heat">按热度</string>
+  <string name="car_discover_all_platforms">全部平台</string>
+  <string name="car_discover_daily">每日推荐</string>
+  <string name="car_discover_daily_sub">今日专属精选</string>
+  <string name="car_discover_daily_refresh">换一批</string>
+  <string name="car_library_import">导入歌单</string>
+  <string name="car_library_import_online">在线链接 / 歌单 ID</string>
+  <string name="car_library_import_file">导入本地歌单文件</string>
+  <string name="car_library_import_hint">粘贴网易云 / QQ / 酷狗 / 酷我 / 咪咕歌单链接或 ID</string>
+  <string name="car_library_import_success">已导入「%1$s」（%2$d 首）</string>
+  <string name="car_library_import_failed">导入失败，请检查歌单链接或 ID</string>
+  <string name="car_library_refresh">同步刷新</string>
+  <string name="car_library_refreshed">已同步「%1$s」（%2$d 首）</string>
+  <string name="car_library_refresh_failed">同步失败，请稍后重试</string>
+  <string name="car_shell_coverflow">唱片流</string>
+  <string name="car_shell_exit_coverflow">返回双栏</string>
   <plurals name="car_shell_tracks">
     <item quantity="other">%1$d 首</item>
   </plurals>

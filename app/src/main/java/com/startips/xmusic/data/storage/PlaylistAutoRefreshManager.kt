@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.startips.xmusic.core.util.PowerSaveMonitor
+import com.startips.xmusic.data.car.isDifferentCalendarDay
 import com.startips.xmusic.data.local.LocalMusicRepository
 import com.startips.xmusic.data.log.AppLogRepository
 import com.startips.xmusic.data.log.LogCategory
@@ -283,6 +284,58 @@ class PlaylistAutoRefreshManager(
       val supportedSources = musicSdkRegistry.orderedSources.toSet()
       if (isOnlinePlaylistDue(pl, supportedSources, System.currentTimeMillis(), lastFailedAtMs)) {
         refreshPlaylistInternal(pl, enforceTtl = true)
+      }
+    }
+  }
+
+  /**
+   * Car Mode daily-first-open sync: automatically syncs an imported online playlist once per
+   * calendar day when opened for the first time today (and updates tracks silently when changed).
+   */
+  fun onCarOpenUserPlaylistDailySync(playlistId: String) {
+    scope.launch {
+      playlistRepository.awaitInitialHydration()
+      val pl = playlistRepository.userPlaylists.value.firstOrNull { it.id == playlistId } ?: return@launch
+      val src = pl.source?.trim().orEmpty()
+      val sid = pl.sourceListId?.trim().orEmpty()
+      if (src.isEmpty() || sid.isEmpty()) return@launch
+      if (src == ListeningStatsRepository.SOURCE_STATS && ListeningStatsRepository.isValidStatsSourceListId(sid)) {
+        refreshPlaylistInternal(pl, enforceTtl = false)
+        return@launch
+      }
+      val supportedSources = musicSdkRegistry.orderedSources.toSet()
+      if (src !in supportedSources) return@launch
+      val now = System.currentTimeMillis()
+      val failAt = lastFailedAtMs[pl.id]
+      if (failAt != null && (now - failAt) in 0L until FAILURE_BACKOFF_MS) return@launch
+      if (isDifferentCalendarDay(pl.locationUpdateTime, now)) {
+        refreshPlaylistInternal(pl, enforceTtl = false)
+      }
+    }
+  }
+
+  /**
+   * Syncs imported online playlists once on the first Car Mode open of each calendar day.
+   */
+  fun runDailyFirstOpenOnlineSync() {
+    scope.launch {
+      playlistRepository.awaitInitialHydration()
+      val now = System.currentTimeMillis()
+      val supported = musicSdkRegistry.orderedSources.toSet()
+      val dueToday = playlistRepository.userPlaylists.value
+        .filter { pl ->
+          val src = pl.source?.trim().orEmpty()
+          val sid = pl.sourceListId?.trim().orEmpty()
+          src.isNotEmpty() && sid.isNotEmpty() && src in supported &&
+            isDifferentCalendarDay(pl.locationUpdateTime, now) &&
+            lastFailedAtMs[pl.id]?.let { (now - it) >= FAILURE_BACKOFF_MS } != false
+        }
+        .take(MAX_PLAYLISTS_PER_SWEEP)
+      for ((idx, pl) in dueToday.withIndex()) {
+        refreshPlaylistInternal(pl, enforceTtl = false)
+        if (idx < dueToday.lastIndex) {
+          delay(INTER_PLAYLIST_DELAY_MS)
+        }
       }
     }
   }

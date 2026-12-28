@@ -58,6 +58,7 @@ import com.startips.xmusic.data.storage.AppSettings
 import com.startips.xmusic.playback.PlayMode
 import com.startips.xmusic.playback.PlaybackProgressState
 import com.startips.xmusic.playback.PlaybackUiState
+import kotlinx.coroutines.delay
 
 
 private val ART_PLACEHOLDER_BRUSH = Brush.linearGradient(
@@ -90,6 +91,12 @@ internal fun CarShell(
     harmonizeCarPalette(rawSeed, dark)
   }
   val backdrop = remember(dark, targetPalette) { CarBackdrop(dark, targetPalette) }
+
+  // Daily first-open sync for imported online playlists (deferred so startup UI stays instant).
+  LaunchedEffect(Unit) {
+    delay(3_500L)
+    AppGraph.playlistAutoRefreshManager.runDailyFirstOpenOnlineSync()
+  }
 
   fun select(next: CarTab) {
     tab = next
@@ -135,16 +142,16 @@ internal fun CarShell(
               CarTab.Library -> CarLibrary(state, favorites, body, hasUpdate = hasUpdate, onSettings = onSettings)
             }
           }
-          val miniBarShape = RoundedCornerShape(if (wide) 36.dp else 28.dp)
+          val miniBarShape = RoundedCornerShape(if (wide) 38.dp else 30.dp)
           Box(
-            Modifier.fillMaxWidth().height(if (wide) 96.dp else 78.dp)
+            Modifier.fillMaxWidth().height(if (wide) 104.dp else 84.dp)
               .then(
                 if (now) Modifier
                 else Modifier
                   .clip(miniBarShape)
                   .background(ink.copy(if (dark) .095f else .065f))
                   .border(BorderStroke(1.dp, ink.copy(if (dark) .14f else .10f)), miniBarShape)
-                  .padding(horizontal = if (wide) 16.dp else 10.dp),
+                  .padding(horizontal = if (wide) 18.dp else 12.dp),
               ),
           ) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -154,33 +161,37 @@ internal fun CarShell(
                 wide = wide,
                 compact = compact,
                 inMiniBar = !now,
-                modifier = if (now) Modifier.fillMaxWidth(fraction) else Modifier.weight(0.45f),
+                modifier = when {
+                  now && focus -> Modifier.fillMaxWidth()
+                  now -> Modifier.fillMaxWidth(fraction)
+                  else -> Modifier.weight(0.47f)
+                },
                 onStart = { select(CarTab.Library) },
               )
               if (compact && now) {
                 Spacer(Modifier.weight(1f))
                 CarAction(
                   if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                  R.string.car_shell_favorite, 62.dp, liked = state.currentTrack?.id in favorites,
+                  R.string.car_shell_favorite, 66.dp, liked = state.currentTrack?.id in favorites,
                   enabled = state.currentTrack != null,
                 ) { AppGraph.playbackManager.toggleCurrentFavorite() }
-                CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 62.dp) { queue = !queue }
+                CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 66.dp) { queue = !queue }
               } else if (!now) {
                 Box(
                   Modifier
-                    .padding(horizontal = if (wide) 12.dp else 6.dp)
+                    .padding(horizontal = if (wide) 12.dp else 8.dp)
                     .width(1.dp)
-                    .height(if (wide) 44.dp else 34.dp)
+                    .height(if (wide) 48.dp else 38.dp)
                     .background(ink.copy(if (dark) .14f else .10f)),
                 )
                 val track = state.currentTrack
                 Row(
-                  Modifier.weight(0.55f).fillMaxHeight(),
+                  Modifier.weight(0.53f).fillMaxHeight(),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp),
                 ) {
                   Box(Modifier.clickable { select(CarTab.Now) }) {
-                    CarArt(track?.img, if (wide) 58.dp else 46.dp)
+                    CarArt(track?.img, if (wide) 62.dp else 50.dp)
                   }
                   if (track != null) {
                     CarMiniBarTrackWithSeek(
@@ -200,7 +211,7 @@ internal fun CarShell(
                   CarAction(
                     Icons.AutoMirrored.Rounded.QueueMusic,
                     R.string.car_shell_queue,
-                    if (wide) 56.dp else 46.dp,
+                    if (wide) 64.dp else 54.dp,
                   ) {
                     queue = true
                     select(CarTab.Now)
@@ -462,9 +473,9 @@ internal fun CarAction(
       else -> ink
     }
     val iconSize = if (main) {
-      (size * 0.50f).coerceIn(24.dp, 40.dp)
+      (size * 0.54f).coerceIn(28.dp, 46.dp)
     } else {
-      (size * 0.45f).coerceIn(20.dp, 32.dp)
+      (size * 0.52f).coerceIn(24.dp, 38.dp)
     }
     Icon(icon, stringResource(label), Modifier.size(iconSize), tint = tint)
   }
@@ -483,21 +494,21 @@ private fun CarTransport(
   val player = AppGraph.playbackManager
   val available = state.currentTrack != null
   val size = when {
-    inMiniBar && wide -> 56.dp
-    inMiniBar -> 46.dp
-    wide -> 74.dp
-    else -> 60.dp
-  }
-  val mainSize = when {
-    inMiniBar && wide -> 62.dp
-    inMiniBar -> 52.dp
+    inMiniBar && wide -> 66.dp
+    inMiniBar -> 56.dp
     wide -> 82.dp
     else -> 68.dp
+  }
+  val mainSize = when {
+    inMiniBar && wide -> 72.dp
+    inMiniBar -> 62.dp
+    wide -> 88.dp
+    else -> 76.dp
   }
   val playing = state.isPlaying
   val extra = !compact
   Box(modifier, contentAlignment = Alignment.Center) {
-    Row(Modifier.widthIn(max = 460.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
       if (extra) {
         val (icon, label) = when (state.playMode) {
           PlayMode.RANDOM -> Icons.Rounded.Shuffle to R.string.car_shell_shuffle

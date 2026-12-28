@@ -5,18 +5,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -25,10 +30,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
+import com.startips.xmusic.data.car.filterAndSortPlaylists
+import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.interleaveUniquePlaylists
 import com.startips.xmusic.data.car.interleaveUniqueTracks
 import com.startips.xmusic.data.car.pickDiverseBoards
@@ -38,12 +47,15 @@ import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.playback.PlaybackUiState
+import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 private data class MultiDiscoverState(
   val playlists: List<SongListItem> = emptyList(),
@@ -67,6 +79,14 @@ private val CHART_CARD_TINTS = listOf(
 private val MORE_CARD_SHAPE = RoundedCornerShape(18.dp)
 private val CHART_CARD_SHAPE = RoundedCornerShape(20.dp)
 private val SHORTCUT_CARD_SHAPE = RoundedCornerShape(22.dp)
+private val HEAT_BADGE_SHAPE = RoundedCornerShape(10.dp)
+
+// In-memory daily recommendation cache keyed by local date (YYYY-MM-DD) so daily mix
+// auto-updates on the first open of each day and supports manual "refresh mix".
+private object CarDailyRecommendCache {
+  @Volatile var dateKey: String = ""
+  @Volatile var tracks: List<MusicTrack> = emptyList()
+}
 
 @Composable
 internal fun CarDiscover(
@@ -85,6 +105,9 @@ internal fun CarDiscover(
 
   var searching by rememberSaveable { mutableStateOf(false) }
   var showAllPlaylists by rememberSaveable { mutableStateOf(false) }
+  var showDailyMix by rememberSaveable { mutableStateOf(false) }
+  var playlistPlatformFilter by rememberSaveable { mutableStateOf<String?>(null) }
+  var playlistSortByHeat by rememberSaveable { mutableStateOf(false) }
   var detailId by rememberSaveable { mutableStateOf<String?>(null) }
   var detailSource by rememberSaveable { mutableStateOf("") }
   var detailTitle by rememberSaveable { mutableStateOf("") }
@@ -210,18 +233,23 @@ internal fun CarDiscover(
     }
   }
 
-  fun loadNextPlaylistPage() {
-    if (loadingMorePlaylists || !discover.hasMorePlaylists) return
+  fun loadNextPlaylistPage(onlySource: String? = null) {
+    if (loadingMorePlaylists) return
+    val targetSources = if (!onlySource.isNullOrBlank()) listOf(onlySource) else activeSources
+    if (onlySource.isNullOrBlank() && !discover.hasMorePlaylists) return
     loadingMorePlaylists = true
-    val nextPage = discover.playlistsPage + 1
+    val nextPage = if (onlySource.isNullOrBlank()) discover.playlistsPage + 1 else {
+      val existingCount = discover.playlists.count { it.source.equals(onlySource, ignoreCase = true) }
+      (existingCount / 20) + 1
+    }
     val cache = AppGraph.browseCacheRepository
     scope.launch {
       try {
         val batches = coroutineScope {
-          activeSources.map { src ->
+          targetSources.map { src ->
             async {
               try {
-                cache.fetchSongListPage(src, "", nextPage).list
+                withCarSearchPermit { cache.fetchSongListPage(src, "", nextPage).list }
               } catch (ce: CancellationException) {
                 throw ce
               } catch (_: Exception) {
@@ -239,8 +267,8 @@ internal fun CarDiscover(
         }
         discover = discover.copy(
           playlists = discover.playlists + newlyAdded,
-          playlistsPage = if (newlyAdded.isNotEmpty()) nextPage else discover.playlistsPage,
-          hasMorePlaylists = newlyAdded.isNotEmpty(),
+          playlistsPage = if (onlySource.isNullOrBlank() && newlyAdded.isNotEmpty()) nextPage else discover.playlistsPage,
+          hasMorePlaylists = if (onlySource.isNullOrBlank()) newlyAdded.isNotEmpty() else discover.hasMorePlaylists,
         )
       } finally {
         loadingMorePlaylists = false
@@ -248,9 +276,28 @@ internal fun CarDiscover(
     }
   }
 
+  // When filtering by a platform in "All Playlists" that wasn't fetched yet, load its page 1 on demand.
+  LaunchedEffect(showAllPlaylists, playlistPlatformFilter) {
+    val src = playlistPlatformFilter
+    if (showAllPlaylists && !src.isNullOrBlank() && discover.playlists.none { it.source.equals(src, ignoreCase = true) }) {
+      loadNextPlaylistPage(onlySource = src)
+    }
+  }
+
   Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
     if (searching) {
       CarSearchPanel(state, favorites) { searching = false }
+      return@Column
+    }
+
+    if (showDailyMix) {
+      BackHandler { showDailyMix = false }
+      CarDailyRecommendView(
+        currentTrackId = state.currentTrack?.id,
+        favorites = favorites,
+        fallbackHotTracks = discover.hotTracks,
+        onBack = { showDailyMix = false },
+      )
       return@Column
     }
 
@@ -272,7 +319,37 @@ internal fun CarDiscover(
     if (showAllPlaylists) {
       BackHandler { showAllPlaylists = false }
       BrowseHeader(stringResource(R.string.car_shell_featured), back = { showAllPlaylists = false })
-      val playlistRows = remember(discover.playlists) { discover.playlists.chunked(5) }
+      // Sort (default / by heat) + Platform filter bar
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        CarPill(stringResource(R.string.car_discover_sort_default), !playlistSortByHeat) {
+          playlistSortByHeat = false
+        }
+        CarPill(stringResource(R.string.car_discover_sort_heat), playlistSortByHeat) {
+          playlistSortByHeat = true
+        }
+        Box(Modifier.width(1.dp).height(28.dp).background(ink.copy(.18f)))
+        CarPill(stringResource(R.string.car_discover_all_platforms), playlistPlatformFilter == null) {
+          playlistPlatformFilter = null
+        }
+        allSources.forEach { src ->
+          CarPill(stringResource(sourceDisplayNameRes(src)), playlistPlatformFilter == src) {
+            playlistPlatformFilter = src
+          }
+        }
+      }
+      val visiblePlaylists = remember(discover.playlists, playlistPlatformFilter, playlistSortByHeat) {
+        filterAndSortPlaylists(discover.playlists, playlistPlatformFilter, playlistSortByHeat)
+      }
+      val playlistRows = remember(visiblePlaylists) { visiblePlaylists.chunked(5) }
+      if (loadingMorePlaylists && visiblePlaylists.isEmpty()) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+      }
       LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         items(playlistRows, key = { row -> row.joinToString("|") { "${it.source}:${it.id}" } }) { rowItems ->
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -287,14 +364,14 @@ internal fun CarDiscover(
             repeat(5 - rowItems.size) { Spacer(Modifier.weight(1f)) }
           }
         }
-        if (discover.hasMorePlaylists) {
+        if (discover.hasMorePlaylists || playlistPlatformFilter != null) {
           item(key = "all_playlists_load_more") {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
               CarPill(
                 label = stringResource(if (loadingMorePlaylists) R.string.car_shell_loading else R.string.car_shell_load_more),
                 selected = false,
                 enabled = !loadingMorePlaylists,
-                onClick = ::loadNextPlaylistPage,
+                onClick = { loadNextPlaylistPage(onlySource = playlistPlatformFilter) },
               )
             }
           }
@@ -315,8 +392,10 @@ internal fun CarDiscover(
       verticalArrangement = Arrangement.spacedBy(14.dp),
       contentPadding = PaddingValues(bottom = 12.dp),
     ) {
-      // Zone 1: 3 Quick-action Hero Cards (collects liked/recent in its own scope)
-      item(key = "discover_shortcuts") { ShortcutRow(state, status, player, dark) }
+      // Zone 1: 4 Quick-action Hero Cards (Daily Mix + Resume + Radio + Favorites)
+      item(key = "discover_shortcuts") {
+        ShortcutRow(state, status, player, dark, onOpenDailyMix = { showDailyMix = true })
+      }
 
       if (status !is UserApiStatus.Ready) {
         item(key = "discover_no_source") {
@@ -377,14 +456,18 @@ internal fun CarDiscover(
         }
       }
 
-      // Zone 3: Multi-platform Hot Songs (Lazy 2-column ranked grid, zero platform names, long-press play next)
+      // Zone 3: Multi-platform Hot Songs (Play All on LEFT for easy driver reach)
       if (hotTrackPairs.isNotEmpty()) {
         item(key = "discover_hot_header") {
-          Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            CarText(stringResource(R.string.car_discover_hot_songs), 21, bold = true, modifier = Modifier.weight(1f))
+          Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
             CarPill(stringResource(R.string.car_shell_all), true) {
               player.playTrack(discover.hotTracks.first(), discover.hotTracks)
             }
+            CarText(stringResource(R.string.car_discover_hot_songs), 21, bold = true, modifier = Modifier.weight(1f))
           }
         }
         itemsIndexed(
@@ -501,14 +584,18 @@ internal fun CarOnlineDetailView(
   }
 
   Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-      CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 60.dp, onClick = onBack)
-      CarText(title, 26, bold = true, modifier = Modifier.weight(1f))
+    Row(
+      Modifier.fillMaxWidth().height(64.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = onBack)
       if (tracks.isNotEmpty()) {
         CarPill(stringResource(R.string.car_shell_all), true) {
           AppGraph.playbackManager.playTrack(tracks.first(), tracks)
         }
       }
+      CarText(title, 26, bold = true, modifier = Modifier.weight(1f))
     }
     if (loading && tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (failed) {
@@ -567,16 +654,117 @@ internal fun CarOnlineDetailView(
 }
 
 @Composable
+private fun CarDailyRecommendView(
+  currentTrackId: String?,
+  favorites: Set<String>,
+  fallbackHotTracks: List<MusicTrack>,
+  onBack: () -> Unit,
+) {
+  val todayKey = remember { LocalDate.now().toString() }
+  val todayLabel = remember { LocalDate.now().format(DateTimeFormatter.ofPattern("MM/dd")) }
+  var refreshSeq by remember { mutableIntStateOf(0) }
+  var tracks by remember {
+    mutableStateOf(if (CarDailyRecommendCache.dateKey == todayKey) CarDailyRecommendCache.tracks else emptyList())
+  }
+  var loading by remember { mutableStateOf(tracks.isEmpty()) }
+  var failed by remember { mutableStateOf(false) }
+
+  LaunchedEffect(todayKey, refreshSeq) {
+    val forceNewBatch = refreshSeq > 0
+    if (!forceNewBatch && CarDailyRecommendCache.dateKey == todayKey && CarDailyRecommendCache.tracks.isNotEmpty()) {
+      tracks = CarDailyRecommendCache.tracks
+      loading = false
+      return@LaunchedEffect
+    }
+    loading = true
+    failed = false
+    try {
+      val excludeIds = if (forceNewBatch) tracks.mapTo(HashSet()) { it.id } else emptySet()
+      val batch = AppGraph.privateRadioEngine.generateBatch(
+        batchSize = 24,
+        excludeTrackIds = excludeIds,
+      ).tracks
+      val resolved = batch.ifEmpty {
+        if (forceNewBatch && fallbackHotTracks.size > 1) fallbackHotTracks.shuffled() else fallbackHotTracks
+      }
+      if (resolved.isNotEmpty()) {
+        CarDailyRecommendCache.dateKey = todayKey
+        CarDailyRecommendCache.tracks = resolved
+        tracks = resolved
+      } else {
+        failed = true
+      }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (_: Exception) {
+      if (fallbackHotTracks.isNotEmpty() && tracks.isEmpty()) {
+        tracks = fallbackHotTracks
+      } else {
+        failed = tracks.isEmpty()
+      }
+    } finally {
+      loading = false
+    }
+  }
+
+  val ink = carInk()
+  Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(
+      Modifier.fillMaxWidth().height(64.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = onBack)
+      if (tracks.isNotEmpty()) {
+        CarPill(stringResource(R.string.car_shell_all), true) {
+          AppGraph.playbackManager.playTrack(tracks.first(), tracks)
+        }
+      }
+      CarText("${stringResource(R.string.car_discover_daily)} · $todayLabel", 26, bold = true, modifier = Modifier.weight(1f))
+      Row(
+        Modifier
+          .clip(CircleShape)
+          .background(ink.copy(.10f))
+          .border(BorderStroke(1.dp, ink.copy(.14f)), CircleShape)
+          .clickable(enabled = !loading) { refreshSeq++ }
+          .heightIn(min = 52.dp)
+          .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(Icons.Rounded.Refresh, null, Modifier.size(22.dp), tint = ink)
+        CarText(stringResource(R.string.car_discover_daily_refresh), 16, bold = true)
+      }
+    }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (failed && tracks.isEmpty()) {
+      CarPill(stringResource(R.string.car_shell_failed), false) { refreshSeq++ }
+    } else if (tracks.isNotEmpty()) {
+      CarTracks(tracks, currentTrackId, favorites)
+    }
+  }
+}
+
+@Composable
 private fun ShortcutRow(
   state: PlaybackUiState,
   status: UserApiStatus,
   player: com.startips.xmusic.playback.PlaybackManager,
   dark: Boolean,
+  onOpenDailyMix: () -> Unit,
 ) {
   val library = AppGraph.playlistRepository
   val liked by library.favoriteTracks.collectAsStateWithLifecycle()
   val recent by library.recentTracks.collectAsStateWithLifecycle()
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Shortcut(
+      R.string.car_discover_daily,
+      stringResource(R.string.car_discover_daily_sub),
+      Color(0xFFD9843B),
+      dark = dark,
+      enabled = status is UserApiStatus.Ready,
+      onClick = onOpenDailyMix,
+    )
     Shortcut(
       R.string.car_shell_resume,
       state.currentTrack?.name ?: recent.firstOrNull()?.name.orEmpty(),
@@ -606,8 +794,32 @@ private fun ShortcutRow(
 
 @Composable
 private fun PlaylistCard(entry: SongListItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
+  val heatBadge = remember(entry.playCount) { formatPlayCountBadge(entry.playCount) }
   Column(modifier.clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-    CarArt(entry.img, side = 152.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+    Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+      CarArt(entry.img, side = 152.dp, modifier = Modifier.fillMaxSize())
+      if (heatBadge != null) {
+        Row(
+          Modifier
+            .align(Alignment.TopEnd)
+            .padding(7.dp)
+            .clip(HEAT_BADGE_SHAPE)
+            .background(Color(0xA80A1018))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Icon(Icons.Rounded.PlayArrow, null, Modifier.size(14.dp), tint = Color.White)
+          Text(
+            text = heatBadge,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+          )
+        }
+      }
+    }
     CarText(entry.name, 15, bold = true)
   }
 }

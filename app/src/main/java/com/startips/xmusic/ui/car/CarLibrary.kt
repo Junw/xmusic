@@ -1,6 +1,8 @@
 package com.startips.xmusic.ui.car
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -37,10 +39,22 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
+import com.startips.xmusic.data.backup.BackupRepository
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.script.UserApiStatus
+import com.startips.xmusic.data.stats.ListeningStatsRepository
+import com.startips.xmusic.data.storage.UserPlaylistInfo
+import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
+import com.startips.xmusic.data.storage.fetchOnlinePlaylistTracks
+import com.startips.xmusic.data.storage.normalizePlaylistSourceListId
 import com.startips.xmusic.playback.PlaybackUiState
+import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
 import com.startips.xmusic.ui.components.m3e.LocalXmusicSnackbar
+import com.startips.xmusic.ui.screen.home.isRefreshablePlaylist
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun trackCountLabel(count: Int) = pluralStringResource(R.plurals.car_shell_tracks, count, count)
@@ -73,14 +87,14 @@ internal fun CarPill(label: String, selected: Boolean, enabled: Boolean = true, 
       .background(bg)
       .then(if (border != null) Modifier.border(border, CircleShape) else Modifier)
       .clickable(enabled = enabled, onClick = onClick)
-      .heightIn(min = 48.dp)
-      .padding(horizontal = 18.dp),
+      .heightIn(min = 52.dp)
+      .padding(horizontal = 20.dp),
     contentAlignment = Alignment.Center,
   ) {
     Text(
       text = label,
       color = textColor,
-      fontSize = 16.sp,
+      fontSize = 17.sp,
       fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
@@ -246,6 +260,7 @@ internal fun CarTracks(tracks: List<MusicTrack>, current: String?, favorites: Se
 internal fun BrowseHeader(
   title: String,
   back: (() -> Unit)? = null,
+  leadingAction: (@Composable () -> Unit)? = null,
   onRefresh: (() -> Unit)? = null,
   onSettings: (() -> Unit)? = null,
   hasUpdate: Boolean = false,
@@ -255,30 +270,31 @@ internal fun BrowseHeader(
   Row(
     Modifier.fillMaxWidth().height(64.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    if (back != null) CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 58.dp, onClick = back)
+    if (back != null) CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = back)
+    if (leadingAction != null) leadingAction()
     CarText(title, 28, bold = true, modifier = Modifier.weight(1f))
     if (onRefresh != null) {
       Box(
         Modifier
-          .size(52.dp)
+          .size(58.dp)
           .clip(CircleShape)
-          .background(ink.copy(.08f))
-          .border(BorderStroke(1.dp, ink.copy(.10f)), CircleShape)
+          .background(ink.copy(.09f))
+          .border(BorderStroke(1.dp, ink.copy(.12f)), CircleShape)
           .clickable(onClick = onRefresh),
         contentAlignment = Alignment.Center,
       ) {
-        Icon(Icons.Rounded.Refresh, null, Modifier.size(24.dp), tint = ink.copy(.88f))
+        Icon(Icons.Rounded.Refresh, null, Modifier.size(27.dp), tint = ink.copy(.90f))
       }
     }
     if (onSettings != null) {
       Box(
         Modifier
-          .size(52.dp)
+          .size(58.dp)
           .clip(CircleShape)
-          .background(ink.copy(.08f))
-          .border(BorderStroke(1.dp, ink.copy(.10f)), CircleShape)
+          .background(ink.copy(.09f))
+          .border(BorderStroke(1.dp, ink.copy(.12f)), CircleShape)
           .clickable(onClick = onSettings),
         contentAlignment = Alignment.Center,
       ) {
@@ -286,8 +302,8 @@ internal fun BrowseHeader(
           Icon(
             Icons.Rounded.Settings,
             stringResource(R.string.car_shell_settings),
-            Modifier.size(24.dp),
-            tint = ink.copy(.88f),
+            Modifier.size(27.dp),
+            tint = ink.copy(.90f),
           )
           if (hasUpdate) {
             Canvas(
@@ -309,12 +325,12 @@ internal fun BrowseHeader(
           .background(ink.copy(.09f))
           .border(BorderStroke(1.dp, ink.copy(.12f)), CircleShape)
           .clickable(onClick = search)
-          .padding(horizontal = 20.dp)
-          .height(52.dp),
+          .padding(horizontal = 22.dp)
+          .height(56.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Icon(Icons.Rounded.Search, null, tint = ink.copy(.85f))
+        Icon(Icons.Rounded.Search, null, Modifier.size(24.dp), tint = ink.copy(.88f))
         CarText(stringResource(R.string.car_shell_search), 17, muted = true)
       }
     }
@@ -330,9 +346,16 @@ internal fun CarLibrary(
   onSettings: () -> Unit = {},
 ) {
   val repo = AppGraph.playlistRepository
+  val scope = rememberCoroutineScope()
+  val snackbar = LocalXmusicSnackbar.current
+  val resources = LocalResources.current
   var category by rememberSaveable { mutableIntStateOf(0) }
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   var searching by rememberSaveable { mutableStateOf(false) }
+  var showImportDialog by remember { mutableStateOf(false) }
+  var manualRefreshing by remember { mutableStateOf(false) }
+  var refreshTick by remember { mutableIntStateOf(0) }
+
   val labels = listOf(
     R.string.car_shell_favorites,
     R.string.car_shell_recent,
@@ -342,14 +365,93 @@ internal fun CarLibrary(
   )
   val lists by repo.userPlaylists.collectAsStateWithLifecycle()
   val counts by repo.playlistCounts.collectAsStateWithLifecycle()
+  val autoRefreshingId by AppGraph.playlistAutoRefreshManager.autoRefreshingPlaylistId.collectAsStateWithLifecycle()
   val userList = lists.firstOrNull { it.id == selected }
   val tracks = when (category) {
     0 -> repo.favoriteTracks.collectAsStateWithLifecycle().value
     1 -> repo.recentTracks.collectAsStateWithLifecycle().value
     2 -> repo.downloadedTracks.collectAsStateWithLifecycle().value
     3 -> repo.localTracks.collectAsStateWithLifecycle().value
-    else -> userList?.let { repo.getTracksSnapshot(it.id) }.orEmpty()
+    else -> remember(userList?.id, counts[userList?.id], refreshTick, autoRefreshingId) {
+      userList?.let { repo.getTracksSnapshot(it.id) }.orEmpty()
+    }
   }
+
+  // Daily first-open automatic sync whenever an imported online playlist is opened.
+  LaunchedEffect(userList?.id) {
+    val pl = userList ?: return@LaunchedEffect
+    AppGraph.playlistAutoRefreshManager.onCarOpenUserPlaylistDailySync(pl.id)
+  }
+
+  val importFileLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri == null) return@rememberLauncherForActivityResult
+    scope.launch {
+      runCatching { AppGraph.backupRepository.importSinglePlaylistFromUri(uri) }
+        .onSuccess { (created, count) ->
+          showImportDialog = false
+          category = 4
+          selected = created.id
+          snackbar?.show(resources.getString(R.string.car_library_import_success, created.name, count))
+        }
+        .onFailure {
+          snackbar?.show(resources.getString(R.string.car_library_import_failed))
+        }
+    }
+  }
+
+  fun manualRefreshPlaylist(pl: UserPlaylistInfo) {
+    if (manualRefreshing) return
+    val src = pl.source?.trim().orEmpty()
+    val sid = pl.sourceListId?.trim().orEmpty()
+    if (src.isEmpty() || sid.isEmpty()) return
+    manualRefreshing = true
+    scope.launch {
+      try {
+        val freshTracks = if (src == ListeningStatsRepository.SOURCE_STATS) {
+          withContext(Dispatchers.Default) {
+            AppGraph.listeningStatsRepository.resolveTracksForStatsPlaylist(sid)
+          }
+        } else {
+          val sdk = AppGraph.musicSdkRegistry.get(src)
+            ?: throw IllegalStateException("Unsupported source: $src")
+          fetchOnlinePlaylistTracks(fetchPage = { page -> sdk.getSongListDetail(sid, page) })
+        }
+        if (freshTracks.isEmpty()) {
+          snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
+        } else {
+          repo.updateOnlinePlaylistTracks(pl.id, freshTracks)
+          AppGraph.playlistAutoRefreshManager.clearPendingUpdate(pl.id)
+          refreshTick++
+          snackbar?.show(resources.getString(R.string.car_library_refreshed, pl.name, freshTracks.size))
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (_: Exception) {
+        snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
+      } finally {
+        manualRefreshing = false
+      }
+    }
+  }
+
+  if (showImportDialog) {
+    CarImportPlaylistDialog(
+      onPickLocalFile = { importFileLauncher.launch(arrayOf("*/*")) },
+      onImported = { created, count ->
+        showImportDialog = false
+        category = 4
+        selected = created.id
+        snackbar?.show(resources.getString(R.string.car_library_import_success, created.name, count))
+      },
+      onDismiss = { showImportDialog = false },
+    )
+  }
+
+  val canRefreshCurrent = userList != null &&
+    userList.isRefreshablePlaylist(AppGraph.musicSdkRegistry.orderedSources)
+  val isRefreshingCurrent = manualRefreshing || (userList != null && autoRefreshingId == userList.id)
   val ink = carInk()
   Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
     if (searching) {
@@ -360,24 +462,44 @@ internal fun CarLibrary(
     BrowseHeader(
       title = userList?.name ?: stringResource(R.string.car_shell_library),
       back = if (userList == null) null else ({ selected = null }),
+      leadingAction = if (userList != null && tracks.isNotEmpty()) {
+        {
+          CarPill(stringResource(R.string.car_shell_all), true) {
+            AppGraph.playbackManager.playTrack(tracks.first(), tracks)
+          }
+        }
+      } else null,
+      onRefresh = if (canRefreshCurrent) ({ userList?.let(::manualRefreshPlaylist) }) else null,
       onSettings = if (userList == null) onSettings else null,
       hasUpdate = hasUpdate,
       search = { searching = true },
     )
+    if (isRefreshingCurrent) {
+      LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      if (userList == null && category != 4 && tracks.isNotEmpty()) {
+        CarPill(stringResource(R.string.car_shell_all), true) {
+          AppGraph.playbackManager.playTrack(tracks.first(), tracks)
+        }
+      } else if (userList == null && category == 4) {
+        CarPill("+ ${stringResource(R.string.car_library_import)}", true) {
+          showImportDialog = true
+        }
+      }
       Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
         labels.forEachIndexed { i, id ->
           CarPill(stringResource(id), category == i) { category = i; selected = null }
         }
       }
-      if (tracks.isNotEmpty()) CarPill(stringResource(R.string.car_shell_all), true) {
-        AppGraph.playbackManager.playTrack(tracks.first(), tracks)
-      }
     }
     if (category == 4 && userList == null) {
       if (lists.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          CarText(stringResource(R.string.car_shell_empty), 20, muted = true)
+          Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            CarText(stringResource(R.string.car_shell_empty), 20, muted = true)
+            CarPill("+ ${stringResource(R.string.car_library_import)}", true) { showImportDialog = true }
+          }
         }
       } else {
         val pairs = remember(lists) { lists.chunked(2) }
@@ -416,6 +538,115 @@ internal fun CarLibrary(
       CarTracks(tracks, state.currentTrack?.id, favorites)
     }
   }
+}
+
+@Composable
+private fun CarImportPlaylistDialog(
+  onPickLocalFile: () -> Unit,
+  onImported: (UserPlaylistInfo, Int) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val scope = rememberCoroutineScope()
+  val resources = LocalResources.current
+  val sources = AppGraph.musicSdkRegistry.orderedSources
+  var selectedSource by remember { mutableStateOf(sources.firstOrNull() ?: "wy") }
+  var input by remember { mutableStateOf("") }
+  var importing by remember { mutableStateOf(false) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = { if (!importing) onDismiss() },
+    title = { Text(stringResource(R.string.car_library_import)) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.car_library_import_online), style = MaterialTheme.typography.labelLarge)
+        Row(
+          Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          sources.forEach { src ->
+            FilterChip(
+              selected = selectedSource == src,
+              onClick = { selectedSource = src },
+              label = { Text(stringResource(sourceDisplayNameRes(src))) },
+            )
+          }
+        }
+        OutlinedTextField(
+          value = input,
+          onValueChange = { value ->
+            input = value
+            errorText = null
+            val detected = BackupRepository.detectSourceFromPlaylistInput(value, selectedSource)
+            if (detected != selectedSource && detected in sources) {
+              selectedSource = detected
+            }
+          },
+          singleLine = true,
+          placeholder = { Text(stringResource(R.string.car_library_import_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (errorText != null) {
+          Text(errorText.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedButton(
+          onClick = onPickLocalFile,
+          enabled = !importing,
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+          Icon(Icons.Rounded.FolderOpen, null, Modifier.size(20.dp))
+          Spacer(Modifier.width(8.dp))
+          Text(stringResource(R.string.car_library_import_file))
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        enabled = !importing && input.isNotBlank(),
+        onClick = {
+          val clean = input.trim()
+          val src = BackupRepository.detectSourceFromPlaylistInput(clean, selectedSource)
+          importing = true
+          errorText = null
+          scope.launch {
+            runCatching {
+              val sdk = AppGraph.musicSdkRegistry.get(src) ?: AppGraph.wySdk
+              val normalizedId = normalizePlaylistSourceListId(src, clean) {
+                AppGraph.musicSdkRegistry.extractMiguPlaylistId(it)
+              }
+              val fetched = fetchOnlinePlaylistFull(
+                fetchPage = { page -> sdk.getSongListDetail(clean, page) },
+              )
+              if (fetched.tracks.isEmpty()) {
+                throw IllegalStateException(resources.getString(R.string.car_library_import_failed))
+              }
+              val title = fetched.info?.name?.ifBlank { normalizedId } ?: normalizedId
+              val created = AppGraph.playlistRepository.createUserPlaylist(
+                name = title,
+                source = src,
+                sourceListId = normalizedId,
+                initialTracks = fetched.tracks,
+              )
+              created to fetched.tracks.size
+            }.onSuccess { (created, count) ->
+              importing = false
+              onImported(created, count)
+            }.onFailure { err ->
+              importing = false
+              errorText = err.message ?: resources.getString(R.string.car_library_import_failed)
+            }
+          }
+        },
+      ) {
+        Text(stringResource(if (importing) R.string.car_shell_loading else R.string.common_confirm))
+      }
+    },
+    dismissButton = {
+      TextButton(enabled = !importing, onClick = onDismiss) {
+        Text(stringResource(R.string.car_shell_close))
+      }
+    },
+  )
 }
 
 @Composable
