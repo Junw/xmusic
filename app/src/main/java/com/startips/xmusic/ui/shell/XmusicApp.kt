@@ -45,6 +45,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -276,24 +277,11 @@ fun XmusicApp() {
   val settings by AppGraph.settingsRepository.settings.collectAsStateWithLifecycle()
   val playbackState by AppGraph.playbackManager.state.collectAsStateWithLifecycle()
   val favoriteIds by AppGraph.playlistRepository.favoriteIds.collectAsStateWithLifecycle()
-  val downloadedIds by AppGraph.playlistRepository.downloadedTrackIds.collectAsStateWithLifecycle()
-  val userPlaylists by AppGraph.playlistRepository.userPlaylists.collectAsStateWithLifecycle()
-  val selectedListId by AppGraph.playlistRepository.selectedListId.collectAsStateWithLifecycle()
-  val playlistCounts by AppGraph.playlistRepository.playlistCounts.collectAsStateWithLifecycle()
   val updateState by AppGraph.appUpdateRepository.state.collectAsStateWithLifecycle()
 
-  var activeTab by rememberSaveable { mutableStateOf(HomeTab.SEARCH) }
   var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
   var showPlayDetail by rememberSaveable { mutableStateOf(false) }
-  var actionTrack by remember { mutableStateOf<MusicTrack?>(null) }
-  var commentsTrack by remember { mutableStateOf<MusicTrack?>(null) }
-  var showSleepTimerSheet by rememberSaveable { mutableStateOf(false) }
-  var pendingPlaylistRequest by remember { mutableStateOf<PlaylistPickRequest?>(null) }
-  var tagEditorTrack by remember { mutableStateOf<MusicTrack?>(null) }
-  var pendingDeleteDownloadedTrack by remember { mutableStateOf<MusicTrack?>(null) }
   var showEqualizerSheet by rememberSaveable { mutableStateOf(false) }
-  var showLyricPosterSheet by rememberSaveable { mutableStateOf(false) }
-  var showStatsSheet by rememberSaveable { mutableStateOf(false) }
   var showBackupSyncSheet by rememberSaveable { mutableStateOf(false) }
   var showUpdateSheet by rememberSaveable { mutableStateOf(false) }
   var showRuntimeLogSheet by rememberSaveable { mutableStateOf(false) }
@@ -329,10 +317,12 @@ fun XmusicApp() {
 
   XmusicTheme(
     settings = settings,
-    coverSeedColor = playbackState.coverSeedColor,
+    // CarShell computes its own harmonized ambient palette; passing coverSeedColor into
+    // XmusicTheme in Car Mode would trigger a full MaterialTheme.colorScheme recomposition
+    // across the entire tree on every song change.
+    coverSeedColor = if (settings.carMode) null else playbackState.coverSeedColor,
   ) {
     val scheme = MaterialTheme.colorScheme
-    val appContext = LocalContext.current
     val resources = LocalResources.current
     val snackbarScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -362,294 +352,40 @@ fun XmusicApp() {
         .semantics { testTagsAsResourceId = true },
     ) {
       val isHorizontal = resolveHorizontalLayout(maxWidth.value, maxHeight.value, settings.carMode)
-      val isCarLayout = settings.carMode && isHorizontal
       val baseDensity = LocalBaseDensity.current ?: LocalDensity.current
       val carShell = settings.carMode && maxWidth > maxHeight * 1.05f &&
         with(baseDensity) { constraints.maxWidth.toDp() >= 600.dp && constraints.maxHeight.toDp() >= 340.dp }
-
-      val homeTabSlot = remember {
-        movableContentOf<Modifier, Boolean> { contentMod, horizontal ->
-          HomeTabContent(
-            activeTab = activeTab,
-            isHorizontal = horizontal,
-            playbackState = playbackState,
-            selectedListId = selectedListId,
-            userPlaylists = userPlaylists,
-            playlistCounts = playlistCounts,
-            favoriteIds = favoriteIds,
-            downloadedIds = downloadedIds,
-            builtinTileOrder = settings.builtinTileOrder,
-            onOpenTrackActions = { track -> actionTrack = track },
-            onBatchAddToPlaylist = { list ->
-              pendingPlaylistRequest = PlaylistPickRequest(list, moveFromListId = null)
-            },
-            onBatchMoveToPlaylist = { list ->
-              pendingPlaylistRequest = PlaylistPickRequest(list, moveFromListId = selectedListId)
-            },
-            onOpenStats = { showStatsSheet = true },
-            onTogglePrivateRadioPlay = {
-              AppGraph.playbackManager.togglePrivateRadio()
-            },
-            modifier = contentMod,
-          )
-        }
-      }
-
-      // FluidBackdrop stays outside hazeSource so its AGSL AndroidView never triggers
-      // per-frame full-screen offscreen layer captures; translucent frosted chrome
-      // naturally lets the soft fluid glow shine through beneath blurred Compose content.
-      if (!carShell) FluidBackdrop(
-        enabled = settings.dynamicBg,
-        playing = playbackState.isPlaying,
-        occluded = showSettingsSheet || showPlayDetail,
-        coverPaletteColors = if (settings.dynamicCoverColor) playbackState.coverPaletteColors else null,
-        modifier = Modifier.fillMaxSize(),
-      )
-
-      val hazeState = rememberHazeState()
-      val realtimeBlur = XmusicGlass.isRealtimeBlurEnabled()
       val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-      val bottomOverlayInset = if (isHorizontal) 0.dp else 150.dp + navBottom
 
-      CompositionLocalProvider(
-        LocalHomeBottomInset provides bottomOverlayInset,
-        LocalXmusicHazeState provides if (isHorizontal) null else hazeState,
-      ) {
-        if (carShell) {
-          CompositionLocalProvider(LocalDensity provides baseDensity) {
-            CarShell(
-              state = playbackState,
-              favorites = favoriteIds,
-              settings = settings,
-              hasUpdate = updateState.hasUpdate,
-              onSettings = { showSettingsSheet = true },
-            )
-          }
-        } else if (isHorizontal) {
-          val safeInsets = WindowInsets.safeDrawing.asPaddingValues()
-          val layoutDirection = LocalLayoutDirection.current
-          val startInset = safeInsets.calculateStartPadding(layoutDirection)
-          val endInset = safeInsets.calculateEndPadding(layoutDirection)
-          Row(modifier = Modifier.fillMaxSize()) {
-            FloatingNavRail(
-              activeTab = activeTab,
-              onSelectTab = { activeTab = it },
-              topInset = safeInsets.calculateTopPadding(),
-              bottomInset = navBottom,
-              startInset = startInset,
-              carMode = isCarLayout,
-              hasActiveTrack = playbackState.currentTrack != null,
-              currentTrackImg = playbackState.currentTrack?.img,
-              isPlaying = playbackState.isPlaying,
-              hasUpdate = updateState.hasUpdate,
-              onOpenPlayDetail = {
-                if (playbackState.currentTrack != null) showPlayDetail = true
-              },
-              onOpenSettings = { showSettingsSheet = true },
-            )
-            Column(
-              modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .padding(end = endInset),
-            ) {
-              HomeTopBar(
-                activeTab = activeTab,
-                isHorizontal = true,
-                carMode = isCarLayout,
-                carUiScalePercent = settings.carUiScalePercent,
-                hasUpdate = updateState.hasUpdate,
-                onOpenSettings = { showSettingsSheet = true },
-              )
-              homeTabSlot(Modifier.weight(1f).fillMaxWidth(), true)
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(top = 6.dp, bottom = (if (isCarLayout) 12.dp else 10.dp) + navBottom),
-              ) {
-                FloatingPlayerBar(
-                  state = playbackState,
-                  isFavorite = playbackState.currentTrack?.id in favoriteIds,
-                  isHorizontal = true,
-                  carMode = isCarLayout,
-                  visualizerMode = settings.visualizerMode,
-                  dynamicCoverColor = settings.dynamicCoverColor,
-                  occluded = showPlayDetail || showSettingsSheet,
-                  onOpenDetail = { showPlayDetail = true },
-                  onTogglePlay = { AppGraph.playbackManager.togglePlayPause() },
-                  onPrev = { AppGraph.playbackManager.playPrevious() },
-                  onNext = { AppGraph.playbackManager.playNext() },
-                  onToggleFavorite = { AppGraph.playbackManager.toggleCurrentFavorite() },
-                  onAddToPlaylist = {
-                    playbackState.currentTrack?.let { t ->
-                      pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
-                    }
-                  },
-                )
-              }
-            }
-          }
-        } else {
-          Box(modifier = Modifier.fillMaxSize()) {
-            Column(
-              modifier = Modifier
-                .fillMaxSize()
-                .then(if (realtimeBlur) Modifier.hazeSource(state = hazeState) else Modifier),
-            ) {
-              HomeTopBar(
-                activeTab = activeTab,
-                isHorizontal = false,
-                hasUpdate = updateState.hasUpdate,
-                onOpenSettings = { showSettingsSheet = true },
-              )
-              homeTabSlot(Modifier.weight(1f).fillMaxWidth(), false)
-            }
-            Box(
-              modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                  if (realtimeBlur) {
-                    Brush.verticalGradient(
-                      0f to Color.Transparent,
-                      0.42f to scheme.background.copy(alpha = 0.34f),
-                      0.80f to scheme.background.copy(alpha = 0.72f),
-                      1f to scheme.background.copy(alpha = 0.92f),
-                    )
-                  } else {
-                    Brush.verticalGradient(
-                      0f to Color.Transparent,
-                      0.38f to scheme.background.copy(alpha = 0.54f),
-                      0.78f to scheme.background.copy(alpha = 0.88f),
-                      1f to scheme.background.copy(alpha = 0.96f),
-                    )
-                  },
-                )
-                .padding(top = 14.dp, bottom = 10.dp + navBottom),
-            ) {
-              Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                FloatingPlayerBar(
-                  state = playbackState,
-                  isFavorite = playbackState.currentTrack?.id in favoriteIds,
-                  isHorizontal = false,
-                  visualizerMode = settings.visualizerMode,
-                  dynamicCoverColor = settings.dynamicCoverColor,
-                  occluded = showPlayDetail || showSettingsSheet,
-                  onOpenDetail = { showPlayDetail = true },
-                  onTogglePlay = { AppGraph.playbackManager.togglePlayPause() },
-                  onPrev = { AppGraph.playbackManager.playPrevious() },
-                  onNext = { AppGraph.playbackManager.playNext() },
-                  onToggleFavorite = { AppGraph.playbackManager.toggleCurrentFavorite() },
-                  onAddToPlaylist = {
-                    playbackState.currentTrack?.let { t ->
-                      pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
-                    }
-                  },
-                )
-                BottomNavBar(
-                  activeTab = activeTab,
-                  onSelectTab = { activeTab = it },
-                )
-              }
-            }
-          }
+      if (carShell) {
+        CompositionLocalProvider(
+          LocalHomeBottomInset provides 0.dp,
+          LocalXmusicHazeState provides null,
+          LocalDensity provides baseDensity,
+        ) {
+          CarShell(
+            state = playbackState,
+            favorites = favoriteIds,
+            settings = settings,
+            hasUpdate = updateState.hasUpdate,
+            onSettings = { showSettingsSheet = true },
+          )
         }
-      }
-
-      val overlayReducedMotion = PowerSaveMonitor.rememberPowerSaveMode()
-      AnimatedVisibility(
-        visible = showPlayDetail,
-        enter = if (overlayReducedMotion) {
-          fadeIn(tween(150))
-        } else {
-          slideInVertically(
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
-            initialOffsetY = { (it * 0.42f).roundToInt() },
-          ) + fadeIn(
-            animationSpec = tween(durationMillis = 200, delayMillis = 20),
-          ) + scaleIn(
-            initialScale = 0.95f,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
-          )
-        },
-        exit = if (overlayReducedMotion) {
-          fadeOut(tween(120))
-        } else {
-          slideOutVertically(
-            animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
-            targetOffsetY = { (it * 0.35f).roundToInt() },
-          ) + fadeOut(
-            animationSpec = tween(durationMillis = 160),
-          )
-        },
-      ) {
-        PlayDetailOverlay(
-          state = playbackState,
-          isVisible = showPlayDetail,
-          dynamicBg = settings.dynamicBg,
-          dynamicCoverColor = settings.dynamicCoverColor,
-          showTranslation = settings.showLyricTranslation,
-          showRoma = settings.showLyricRoma,
-          visualizerMode = settings.visualizerMode,
-          preferredQuality = settings.playQuality,
-          isFavorite = playbackState.currentTrack?.id in favoriteIds,
-          isDownloaded = playbackState.currentTrack?.id in downloadedIds,
+      } else {
+        PhoneOrTabletShell(
+          settings = settings,
+          playbackState = playbackState,
           favoriteIds = favoriteIds,
-          onToggleTrackFavorite = { t -> AppGraph.playlistRepository.toggleFavorite(t) },
-          onDismiss = { showPlayDetail = false },
-          onTogglePlayPause = { AppGraph.playbackManager.togglePlayPause() },
-          onPrev = { AppGraph.playbackManager.playPrevious() },
-          onNext = { AppGraph.playbackManager.playNext() },
-          onSeekTo = { sec -> AppGraph.playbackManager.seekTo(sec) },
-          onCyclePlayMode = { AppGraph.playbackManager.cyclePlayMode() },
-          onToggleFavorite = { AppGraph.playbackManager.toggleCurrentFavorite() },
-          onAddToPlaylist = {
-            playbackState.currentTrack?.let { t ->
-              pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
-            }
-          },
-          onPlayQueueIndex = { idx -> AppGraph.playbackManager.playFromQueueIndex(idx) },
-          onPlayLaterIndex = { idx -> AppGraph.playbackManager.playFromPlayLaterIndex(idx) },
-          onRemovePlayLater = { trackId -> AppGraph.playbackManager.removeFromPlayLater(trackId) },
-          onClearPlayLater = { AppGraph.playbackManager.clearPlayLater() },
-          onSelectQuality = { q -> AppGraph.playbackManager.switchPlayQuality(q) },
-          onOpenComments = { commentsTrack = playbackState.currentTrack },
-          onOpenSleepTimer = { showSleepTimerSheet = true },
-          onOpenEqualizer = { showEqualizerSheet = true },
-          onOpenLyricPoster = { showLyricPosterSheet = true },
-          onCycleVisualizerMode = {
-            val order = listOf("off", "ambient", "bars", "ribbon")
-            val nextIdx = (order.indexOf(settings.visualizerMode) + 1) % order.size
-            AppGraph.settingsRepository.update { it.copy(visualizerMode = order[nextIdx]) }
-          },
-          onSelectVisualizerMode = { mode ->
-            AppGraph.settingsRepository.update { it.copy(visualizerMode = mode) }
-          },
-          onToggleShowTranslation = { enabled ->
-            AppGraph.settingsRepository.update { it.copy(showLyricTranslation = enabled) }
-          },
-          onToggleShowRoma = { enabled ->
-            AppGraph.settingsRepository.update { it.copy(showLyricRoma = enabled) }
-          },
-          onDownloadTrack = { t -> AppGraph.trackDownloadManager.enqueueDownload(t) },
-          onSwitchTrackSource = { orig, alt -> AppGraph.playbackManager.switchTrackSource(orig, alt) },
-          onEditTrackTags = { t -> tagEditorTrack = t },
+          hasUpdate = updateState.hasUpdate,
+          isHorizontal = isHorizontal,
+          navBottom = navBottom,
+          showSettingsSheet = showSettingsSheet,
+          showPlayDetail = showPlayDetail,
+          onShowPlayDetailChange = { showPlayDetail = it },
           onOpenSettings = { showSettingsSheet = true },
-          onDislikeRadioTrack = {
-            val disliked = AppGraph.playbackManager.dislikeRadioTrack()
-            if (disliked != null) {
-              snackbarController.show(
-                message = resources.getString(R.string.radio_disliked_snackbar, disliked.name),
-                actionLabel = resources.getString(R.string.radio_undo_action),
-                onAction = {
-                  AppGraph.tasteProfileRepository.removeDislike(disliked.trackId, disliked.titleKey)
-                },
-              )
-            }
-          },
+          onOpenEqualizer = { showEqualizerSheet = true },
+          snackbarController = snackbarController,
+          snackbarHostState = snackbarHostState,
         )
       }
 
@@ -672,70 +408,6 @@ fun XmusicApp() {
               showRuntimeLogSheet = true
             },
             onClose = { sheetScope.dismiss() },
-          )
-        }
-      }
-
-      val activeActionTrack = actionTrack
-      if (activeActionTrack != null) {
-        TrackActionSheet(
-          track = activeActionTrack,
-          isFavorite = activeActionTrack.id in favoriteIds,
-          isDownloaded = activeActionTrack.id in downloadedIds,
-          activePlaylistId = if (!showPlayDetail && activeTab == HomeTab.LOVE) selectedListId else null,
-          onPlayNext = { t ->
-            AppGraph.playbackManager.enqueueNext(t)
-            snackbarController.show(resources.getString(R.string.queue_added_next))
-          },
-          onToggleFavorite = { t -> AppGraph.playlistRepository.toggleFavorite(t) },
-          onOpenComments = { t ->
-            actionTrack = null
-            commentsTrack = t
-          },
-          onSwitchSource = { orig, alt -> AppGraph.playbackManager.switchTrackSource(orig, alt) },
-          onAddToPlaylist = { t ->
-            actionTrack = null
-            pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
-          },
-          onDownload = { t -> AppGraph.trackDownloadManager.enqueueDownload(t) },
-          onEditTags = { t ->
-            actionTrack = null
-            tagEditorTrack = t
-          },
-          onMoveTrackOrder = { t, delta ->
-            AppGraph.playlistRepository.moveTrackOrder(selectedListId, t.id, delta)
-          },
-          onRemoveFromPlaylist = { t ->
-            if (selectedListId == PlaylistRepository.LIST_ID_DOWNLOAD) {
-              pendingDeleteDownloadedTrack = t
-            } else {
-              AppGraph.playlistRepository.removeTracksFromPlaylist(selectedListId, listOf(t.id))
-            }
-          },
-          onDismiss = { actionTrack = null },
-        )
-      }
-
-      val activeDeleteDownloadedTrack = pendingDeleteDownloadedTrack
-      if (activeDeleteDownloadedTrack != null) {
-        XmusicDialog(
-          onDismissRequest = { pendingDeleteDownloadedTrack = null },
-          title = stringResource(R.string.library_download_delete_title),
-          icon = Icons.Rounded.DeleteOutline,
-          confirmText = stringResource(R.string.common_delete),
-          confirmTestTag = "download_delete_confirm",
-          isDestructive = true,
-          onConfirm = {
-            AppGraph.trackDownloadManager.deleteDownloadedTracks(listOf(activeDeleteDownloadedTrack))
-            pendingDeleteDownloadedTrack = null
-            snackbarController.show(
-              resources.getString(R.string.library_download_deleted_single, activeDeleteDownloadedTrack.name),
-            )
-          },
-          dismissText = stringResource(R.string.common_cancel),
-        ) {
-          Text(
-            text = stringResource(R.string.library_download_delete_single_confirm, activeDeleteDownloadedTrack.name),
           )
         }
       }
@@ -805,97 +477,8 @@ fun XmusicApp() {
         }
       }
 
-      val activeCommentsTrack = commentsTrack
-      if (activeCommentsTrack != null) {
-        CommentsSheet(
-          track = activeCommentsTrack,
-          onDismiss = { commentsTrack = null },
-        )
-      }
-
-      if (showSleepTimerSheet) {
-        val timerRemainingSec by AppGraph.playbackManager.sleepTimerRemainingSec.collectAsStateWithLifecycle()
-        SleepTimerSheet(
-          remainingSec = timerRemainingSec,
-          selectedPresetMinutes = playbackState.sleepTimerTotalMinutes,
-          waitTrackEnd = playbackState.sleepTimerWaitTrackEnd,
-          onStartTimer = { mins, waitEnd -> AppGraph.playbackManager.startSleepTimer(mins, waitEnd) },
-          onToggleWaitTrackEnd = { AppGraph.playbackManager.setSleepTimerWaitTrackEnd(it) },
-          onCancelTimer = { AppGraph.playbackManager.cancelSleepTimer() },
-          onDismiss = { showSleepTimerSheet = false },
-        )
-      }
-
-      val playlistReq = pendingPlaylistRequest
-      if (playlistReq != null) {
-        AddToPlaylistSheet(
-          trackCount = playlistReq.tracks.size,
-          isMoveMode = playlistReq.moveFromListId != null,
-          excludePlaylistId = playlistReq.moveFromListId,
-          userPlaylists = userPlaylists,
-          playlistCounts = playlistCounts,
-          onCreatePlaylistAndSelect = { name ->
-            val created = AppGraph.playlistRepository.createUserPlaylist(name)
-            val fromId = playlistReq.moveFromListId
-            if (fromId != null) {
-              AppGraph.playlistRepository.moveTracksBetweenPlaylists(fromId, created.id, playlistReq.tracks)
-            } else {
-              AppGraph.playlistRepository.addTracksToPlaylist(created.id, playlistReq.tracks, atTop = true)
-            }
-            val msgRes = if (fromId != null) R.string.library_moved_to_playlist_toast else R.string.library_added_to_playlist_toast
-            snackbarController.show(resources.getString(msgRes, created.name))
-            pendingPlaylistRequest = null
-          },
-          onSelectPlaylist = { targetId ->
-            val fromId = playlistReq.moveFromListId
-            if (fromId != null) {
-              AppGraph.playlistRepository.moveTracksBetweenPlaylists(fromId, targetId, playlistReq.tracks)
-            } else {
-              AppGraph.playlistRepository.addTracksToPlaylist(targetId, playlistReq.tracks, atTop = true)
-            }
-            val targetName = when (targetId) {
-              PlaylistRepository.LIST_ID_LOVE -> resources.getString(R.string.list_name_love)
-              PlaylistRepository.LIST_ID_DEFAULT -> resources.getString(R.string.list_name_default)
-              else -> userPlaylists.firstOrNull { it.id == targetId }?.name.orEmpty()
-            }
-            if (targetName.isNotBlank()) {
-              val msgRes = if (fromId != null) R.string.library_moved_to_playlist_toast else R.string.library_added_to_playlist_toast
-              snackbarController.show(resources.getString(msgRes, targetName))
-            }
-            pendingPlaylistRequest = null
-          },
-          onDismiss = { pendingPlaylistRequest = null },
-        )
-      }
-
-      val activeTagTrack = tagEditorTrack
-      if (activeTagTrack != null) {
-        LocalTagEditorSheet(
-          track = activeTagTrack,
-          onSaved = {},
-          onDismiss = { tagEditorTrack = null },
-        )
-      }
-
       if (showEqualizerSheet) {
         EqualizerSheet(onDismiss = { showEqualizerSheet = false })
-      }
-
-      if (showLyricPosterSheet) {
-        val activeLyricIdx by AppGraph.playbackManager.activeLyricIndex.collectAsStateWithLifecycle()
-        LyricPosterSheet(
-          track = playbackState.currentTrack,
-          lyrics = playbackState.lyrics,
-          activeIndex = activeLyricIdx,
-          onDismiss = { showLyricPosterSheet = false },
-        )
-      }
-
-      if (showStatsSheet) {
-        ListeningStatsSheet(
-          onPlayTracks = { track, queue -> AppGraph.playbackManager.playTrack(track, queue) },
-          onDismiss = { showStatsSheet = false },
-        )
       }
 
       if (showBackupSyncSheet) {
@@ -913,21 +496,497 @@ fun XmusicApp() {
         )
       }
 
-      val snackbarBottomPadding = when {
-        showPlayDetail -> navBottom + 20.dp
-        isHorizontal -> navBottom + 88.dp
-        else -> navBottom + 156.dp
+      if (carShell) {
+        CompositionLocalProvider(LocalXmusicHazeState provides null) {
+          XmusicSnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+              .align(Alignment.BottomCenter)
+              .padding(bottom = navBottom + 24.dp),
+          )
+        }
       }
-      CompositionLocalProvider(LocalXmusicHazeState provides if (isHorizontal) null else hazeState) {
-        XmusicSnackbarHost(
-          hostState = snackbarHostState,
+    }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BoxScope.PhoneOrTabletShell(
+  settings: AppSettings,
+  playbackState: PlaybackUiState,
+  favoriteIds: Set<String>,
+  hasUpdate: Boolean,
+  isHorizontal: Boolean,
+  navBottom: Dp,
+  showSettingsSheet: Boolean,
+  showPlayDetail: Boolean,
+  onShowPlayDetailChange: (Boolean) -> Unit,
+  onOpenSettings: () -> Unit,
+  onOpenEqualizer: () -> Unit,
+  snackbarController: XmusicSnackbarController,
+  snackbarHostState: SnackbarHostState,
+) {
+  val downloadedIds by AppGraph.playlistRepository.downloadedTrackIds.collectAsStateWithLifecycle()
+  val userPlaylists by AppGraph.playlistRepository.userPlaylists.collectAsStateWithLifecycle()
+  val selectedListId by AppGraph.playlistRepository.selectedListId.collectAsStateWithLifecycle()
+  val playlistCounts by AppGraph.playlistRepository.playlistCounts.collectAsStateWithLifecycle()
+
+  var activeTab by rememberSaveable { mutableStateOf(HomeTab.SEARCH) }
+  var actionTrack by remember { mutableStateOf<MusicTrack?>(null) }
+  var commentsTrack by remember { mutableStateOf<MusicTrack?>(null) }
+  var showSleepTimerSheet by rememberSaveable { mutableStateOf(false) }
+  var pendingPlaylistRequest by remember { mutableStateOf<PlaylistPickRequest?>(null) }
+  var tagEditorTrack by remember { mutableStateOf<MusicTrack?>(null) }
+  var pendingDeleteDownloadedTrack by remember { mutableStateOf<MusicTrack?>(null) }
+  var showLyricPosterSheet by rememberSaveable { mutableStateOf(false) }
+  var showStatsSheet by rememberSaveable { mutableStateOf(false) }
+
+  val scheme = MaterialTheme.colorScheme
+  val resources = LocalResources.current
+  val isCarLayout = settings.carMode && isHorizontal
+
+  val homeTabSlot = remember {
+    movableContentOf<Modifier, Boolean> { contentMod, horizontal ->
+      HomeTabContent(
+        activeTab = activeTab,
+        isHorizontal = horizontal,
+        playbackState = playbackState,
+        selectedListId = selectedListId,
+        userPlaylists = userPlaylists,
+        playlistCounts = playlistCounts,
+        favoriteIds = favoriteIds,
+        downloadedIds = downloadedIds,
+        builtinTileOrder = settings.builtinTileOrder,
+        onOpenTrackActions = { track -> actionTrack = track },
+        onBatchAddToPlaylist = { list ->
+          pendingPlaylistRequest = PlaylistPickRequest(list, moveFromListId = null)
+        },
+        onBatchMoveToPlaylist = { list ->
+          pendingPlaylistRequest = PlaylistPickRequest(list, moveFromListId = selectedListId)
+        },
+        onOpenStats = { showStatsSheet = true },
+        onTogglePrivateRadioPlay = {
+          AppGraph.playbackManager.togglePrivateRadio()
+        },
+        modifier = contentMod,
+      )
+    }
+  }
+
+  // FluidBackdrop stays outside hazeSource so its AGSL AndroidView never triggers
+  // per-frame full-screen offscreen layer captures; translucent frosted chrome
+  // naturally lets the soft fluid glow shine through beneath blurred Compose content.
+  FluidBackdrop(
+    enabled = settings.dynamicBg,
+    playing = playbackState.isPlaying,
+    occluded = showSettingsSheet || showPlayDetail,
+    coverPaletteColors = if (settings.dynamicCoverColor) playbackState.coverPaletteColors else null,
+    modifier = Modifier.fillMaxSize(),
+  )
+
+  val hazeState = rememberHazeState()
+  val realtimeBlur = XmusicGlass.isRealtimeBlurEnabled()
+  val bottomOverlayInset = if (isHorizontal) 0.dp else 150.dp + navBottom
+
+  CompositionLocalProvider(
+    LocalHomeBottomInset provides bottomOverlayInset,
+    LocalXmusicHazeState provides if (isHorizontal) null else hazeState,
+  ) {
+    if (isHorizontal) {
+      val safeInsets = WindowInsets.safeDrawing.asPaddingValues()
+      val layoutDirection = LocalLayoutDirection.current
+      val startInset = safeInsets.calculateStartPadding(layoutDirection)
+      val endInset = safeInsets.calculateEndPadding(layoutDirection)
+      Row(modifier = Modifier.fillMaxSize()) {
+        FloatingNavRail(
+          activeTab = activeTab,
+          onSelectTab = { activeTab = it },
+          topInset = safeInsets.calculateTopPadding(),
+          bottomInset = navBottom,
+          startInset = startInset,
+          carMode = isCarLayout,
+          hasActiveTrack = playbackState.currentTrack != null,
+          currentTrackImg = playbackState.currentTrack?.img,
+          isPlaying = playbackState.isPlaying,
+          hasUpdate = hasUpdate,
+          onOpenPlayDetail = {
+            if (playbackState.currentTrack != null) onShowPlayDetailChange(true)
+          },
+          onOpenSettings = onOpenSettings,
+        )
+        Column(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .padding(end = endInset),
+        ) {
+          HomeTopBar(
+            activeTab = activeTab,
+            isHorizontal = true,
+            carMode = isCarLayout,
+            carUiScalePercent = settings.carUiScalePercent,
+            hasUpdate = hasUpdate,
+            onOpenSettings = onOpenSettings,
+          )
+          homeTabSlot(Modifier.weight(1f).fillMaxWidth(), true)
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 6.dp, bottom = (if (isCarLayout) 12.dp else 10.dp) + navBottom),
+          ) {
+            FloatingPlayerBar(
+              state = playbackState,
+              isFavorite = playbackState.currentTrack?.id in favoriteIds,
+              isHorizontal = true,
+              carMode = isCarLayout,
+              visualizerMode = settings.visualizerMode,
+              dynamicCoverColor = settings.dynamicCoverColor,
+              occluded = showPlayDetail || showSettingsSheet,
+              onOpenDetail = { onShowPlayDetailChange(true) },
+              onTogglePlay = { AppGraph.playbackManager.togglePlayPause() },
+              onPrev = { AppGraph.playbackManager.playPrevious() },
+              onNext = { AppGraph.playbackManager.playNext() },
+              onToggleFavorite = { AppGraph.playbackManager.toggleCurrentFavorite() },
+              onAddToPlaylist = {
+                playbackState.currentTrack?.let { t ->
+                  pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
+                }
+              },
+            )
+          }
+        }
+      }
+    } else {
+      Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .then(if (realtimeBlur) Modifier.hazeSource(state = hazeState) else Modifier),
+        ) {
+          HomeTopBar(
+            activeTab = activeTab,
+            isHorizontal = false,
+            hasUpdate = hasUpdate,
+            onOpenSettings = onOpenSettings,
+          )
+          homeTabSlot(Modifier.weight(1f).fillMaxWidth(), false)
+        }
+        Box(
           modifier = Modifier
             .align(Alignment.BottomCenter)
-            .padding(bottom = snackbarBottomPadding),
-        )
+            .fillMaxWidth()
+            .background(
+              if (realtimeBlur) {
+                Brush.verticalGradient(
+                  0f to Color.Transparent,
+                  0.42f to scheme.background.copy(alpha = 0.34f),
+                  0.80f to scheme.background.copy(alpha = 0.72f),
+                  1f to scheme.background.copy(alpha = 0.92f),
+                )
+              } else {
+                Brush.verticalGradient(
+                  0f to Color.Transparent,
+                  0.38f to scheme.background.copy(alpha = 0.54f),
+                  0.78f to scheme.background.copy(alpha = 0.88f),
+                  1f to scheme.background.copy(alpha = 0.96f),
+                )
+              },
+            )
+            .padding(top = 14.dp, bottom = 10.dp + navBottom),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            FloatingPlayerBar(
+              state = playbackState,
+              isFavorite = playbackState.currentTrack?.id in favoriteIds,
+              isHorizontal = false,
+              visualizerMode = settings.visualizerMode,
+              dynamicCoverColor = settings.dynamicCoverColor,
+              occluded = showPlayDetail || showSettingsSheet,
+              onOpenDetail = { onShowPlayDetailChange(true) },
+              onTogglePlay = { AppGraph.playbackManager.togglePlayPause() },
+              onPrev = { AppGraph.playbackManager.playPrevious() },
+              onNext = { AppGraph.playbackManager.playNext() },
+              onToggleFavorite = { AppGraph.playbackManager.toggleCurrentFavorite() },
+              onAddToPlaylist = {
+                playbackState.currentTrack?.let { t ->
+                  pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
+                }
+              },
+            )
+            BottomNavBar(
+              activeTab = activeTab,
+              onSelectTab = { activeTab = it },
+            )
+          }
+        }
       }
     }
+  }
+
+  val overlayReducedMotion = PowerSaveMonitor.rememberPowerSaveMode()
+  AnimatedVisibility(
+    visible = showPlayDetail,
+    enter = if (overlayReducedMotion) {
+      fadeIn(tween(150))
+    } else {
+      slideInVertically(
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
+        initialOffsetY = { (it * 0.42f).roundToInt() },
+      ) + fadeIn(
+        animationSpec = tween(durationMillis = 200, delayMillis = 20),
+      ) + scaleIn(
+        initialScale = 0.95f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
+      )
+    },
+    exit = if (overlayReducedMotion) {
+      fadeOut(tween(120))
+    } else {
+      slideOutVertically(
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
+        targetOffsetY = { (it * 0.35f).roundToInt() },
+      ) + fadeOut(
+        animationSpec = tween(durationMillis = 160),
+      )
+    },
+  ) {
+    PlayDetailOverlay(
+      state = playbackState,
+      isVisible = showPlayDetail,
+      dynamicBg = settings.dynamicBg,
+      dynamicCoverColor = settings.dynamicCoverColor,
+      showTranslation = settings.showLyricTranslation,
+      showRoma = settings.showLyricRoma,
+      visualizerMode = settings.visualizerMode,
+      preferredQuality = settings.playQuality,
+      isFavorite = playbackState.currentTrack?.id in favoriteIds,
+      isDownloaded = playbackState.currentTrack?.id in downloadedIds,
+      favoriteIds = favoriteIds,
+      onToggleTrackFavorite = { t -> AppGraph.playlistRepository.toggleFavorite(t) },
+      onDismiss = { onShowPlayDetailChange(false) },
+      onTogglePlayPause = { AppGraph.playbackManager.togglePlayPause() },
+      onPrev = { AppGraph.playbackManager.playPrevious() },
+      onNext = { AppGraph.playbackManager.playNext() },
+      onSeekTo = { sec -> AppGraph.playbackManager.seekTo(sec) },
+      onCyclePlayMode = { AppGraph.playbackManager.cyclePlayMode() },
+      onToggleFavorite = { AppGraph.playbackManager.toggleCurrentFavorite() },
+      onAddToPlaylist = {
+        playbackState.currentTrack?.let { t ->
+          pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
+        }
+      },
+      onPlayQueueIndex = { idx -> AppGraph.playbackManager.playFromQueueIndex(idx) },
+      onPlayLaterIndex = { idx -> AppGraph.playbackManager.playFromPlayLaterIndex(idx) },
+      onRemovePlayLater = { trackId -> AppGraph.playbackManager.removeFromPlayLater(trackId) },
+      onClearPlayLater = { AppGraph.playbackManager.clearPlayLater() },
+      onSelectQuality = { q -> AppGraph.playbackManager.switchPlayQuality(q) },
+      onOpenComments = { commentsTrack = playbackState.currentTrack },
+      onOpenSleepTimer = { showSleepTimerSheet = true },
+      onOpenEqualizer = onOpenEqualizer,
+      onOpenLyricPoster = { showLyricPosterSheet = true },
+      onCycleVisualizerMode = {
+        val order = listOf("off", "ambient", "bars", "ribbon")
+        val nextIdx = (order.indexOf(settings.visualizerMode) + 1) % order.size
+        AppGraph.settingsRepository.update { it.copy(visualizerMode = order[nextIdx]) }
+      },
+      onSelectVisualizerMode = { mode ->
+        AppGraph.settingsRepository.update { it.copy(visualizerMode = mode) }
+      },
+      onToggleShowTranslation = { enabled ->
+        AppGraph.settingsRepository.update { it.copy(showLyricTranslation = enabled) }
+      },
+      onToggleShowRoma = { enabled ->
+        AppGraph.settingsRepository.update { it.copy(showLyricRoma = enabled) }
+      },
+      onDownloadTrack = { t -> AppGraph.trackDownloadManager.enqueueDownload(t) },
+      onSwitchTrackSource = { orig, alt -> AppGraph.playbackManager.switchTrackSource(orig, alt) },
+      onEditTrackTags = { t -> tagEditorTrack = t },
+      onOpenSettings = onOpenSettings,
+      onDislikeRadioTrack = {
+        val disliked = AppGraph.playbackManager.dislikeRadioTrack()
+        if (disliked != null) {
+          snackbarController.show(
+            message = resources.getString(R.string.radio_disliked_snackbar, disliked.name),
+            actionLabel = resources.getString(R.string.radio_undo_action),
+            onAction = {
+              AppGraph.tasteProfileRepository.removeDislike(disliked.trackId, disliked.titleKey)
+            },
+          )
+        }
+      },
+    )
+  }
+
+  val activeActionTrack = actionTrack
+  if (activeActionTrack != null) {
+    TrackActionSheet(
+      track = activeActionTrack,
+      isFavorite = activeActionTrack.id in favoriteIds,
+      isDownloaded = activeActionTrack.id in downloadedIds,
+      activePlaylistId = if (!showPlayDetail && activeTab == HomeTab.LOVE) selectedListId else null,
+      onPlayNext = { t ->
+        AppGraph.playbackManager.enqueueNext(t)
+        snackbarController.show(resources.getString(R.string.queue_added_next))
+      },
+      onToggleFavorite = { t -> AppGraph.playlistRepository.toggleFavorite(t) },
+      onOpenComments = { t ->
+        actionTrack = null
+        commentsTrack = t
+      },
+      onSwitchSource = { orig, alt -> AppGraph.playbackManager.switchTrackSource(orig, alt) },
+      onAddToPlaylist = { t ->
+        actionTrack = null
+        pendingPlaylistRequest = PlaylistPickRequest(listOf(t), moveFromListId = null)
+      },
+      onDownload = { t -> AppGraph.trackDownloadManager.enqueueDownload(t) },
+      onEditTags = { t ->
+        actionTrack = null
+        tagEditorTrack = t
+      },
+      onMoveTrackOrder = { t, delta ->
+        AppGraph.playlistRepository.moveTrackOrder(selectedListId, t.id, delta)
+      },
+      onRemoveFromPlaylist = { t ->
+        if (selectedListId == PlaylistRepository.LIST_ID_DOWNLOAD) {
+          pendingDeleteDownloadedTrack = t
+        } else {
+          AppGraph.playlistRepository.removeTracksFromPlaylist(selectedListId, listOf(t.id))
+        }
+      },
+      onDismiss = { actionTrack = null },
+    )
+  }
+
+  val activeDeleteDownloadedTrack = pendingDeleteDownloadedTrack
+  if (activeDeleteDownloadedTrack != null) {
+    XmusicDialog(
+      onDismissRequest = { pendingDeleteDownloadedTrack = null },
+      title = stringResource(R.string.library_download_delete_title),
+      icon = Icons.Rounded.DeleteOutline,
+      confirmText = stringResource(R.string.common_delete),
+      confirmTestTag = "download_delete_confirm",
+      isDestructive = true,
+      onConfirm = {
+        AppGraph.trackDownloadManager.deleteDownloadedTracks(listOf(activeDeleteDownloadedTrack))
+        pendingDeleteDownloadedTrack = null
+        snackbarController.show(
+          resources.getString(R.string.library_download_deleted_single, activeDeleteDownloadedTrack.name),
+        )
+      },
+      dismissText = stringResource(R.string.common_cancel),
+    ) {
+      Text(
+        text = stringResource(R.string.library_download_delete_single_confirm, activeDeleteDownloadedTrack.name),
+      )
     }
+  }
+
+  val activeCommentsTrack = commentsTrack
+  if (activeCommentsTrack != null) {
+    CommentsSheet(
+      track = activeCommentsTrack,
+      onDismiss = { commentsTrack = null },
+    )
+  }
+
+  if (showSleepTimerSheet) {
+    val timerRemainingSec by AppGraph.playbackManager.sleepTimerRemainingSec.collectAsStateWithLifecycle()
+    SleepTimerSheet(
+      remainingSec = timerRemainingSec,
+      selectedPresetMinutes = playbackState.sleepTimerTotalMinutes,
+      waitTrackEnd = playbackState.sleepTimerWaitTrackEnd,
+      onStartTimer = { mins, waitEnd -> AppGraph.playbackManager.startSleepTimer(mins, waitEnd) },
+      onToggleWaitTrackEnd = { AppGraph.playbackManager.setSleepTimerWaitTrackEnd(it) },
+      onCancelTimer = { AppGraph.playbackManager.cancelSleepTimer() },
+      onDismiss = { showSleepTimerSheet = false },
+    )
+  }
+
+  val playlistReq = pendingPlaylistRequest
+  if (playlistReq != null) {
+    AddToPlaylistSheet(
+      trackCount = playlistReq.tracks.size,
+      isMoveMode = playlistReq.moveFromListId != null,
+      excludePlaylistId = playlistReq.moveFromListId,
+      userPlaylists = userPlaylists,
+      playlistCounts = playlistCounts,
+      onCreatePlaylistAndSelect = { name ->
+        val created = AppGraph.playlistRepository.createUserPlaylist(name)
+        val fromId = playlistReq.moveFromListId
+        if (fromId != null) {
+          AppGraph.playlistRepository.moveTracksBetweenPlaylists(fromId, created.id, playlistReq.tracks)
+        } else {
+          AppGraph.playlistRepository.addTracksToPlaylist(created.id, playlistReq.tracks, atTop = true)
+        }
+        val msgRes = if (fromId != null) R.string.library_moved_to_playlist_toast else R.string.library_added_to_playlist_toast
+        snackbarController.show(resources.getString(msgRes, created.name))
+        pendingPlaylistRequest = null
+      },
+      onSelectPlaylist = { targetId ->
+        val fromId = playlistReq.moveFromListId
+        if (fromId != null) {
+          AppGraph.playlistRepository.moveTracksBetweenPlaylists(fromId, targetId, playlistReq.tracks)
+        } else {
+          AppGraph.playlistRepository.addTracksToPlaylist(targetId, playlistReq.tracks, atTop = true)
+        }
+        val targetName = when (targetId) {
+          PlaylistRepository.LIST_ID_LOVE -> resources.getString(R.string.list_name_love)
+          PlaylistRepository.LIST_ID_DEFAULT -> resources.getString(R.string.list_name_default)
+          else -> userPlaylists.firstOrNull { it.id == targetId }?.name.orEmpty()
+        }
+        if (targetName.isNotBlank()) {
+          val msgRes = if (fromId != null) R.string.library_moved_to_playlist_toast else R.string.library_added_to_playlist_toast
+          snackbarController.show(resources.getString(msgRes, targetName))
+        }
+        pendingPlaylistRequest = null
+      },
+      onDismiss = { pendingPlaylistRequest = null },
+    )
+  }
+
+  val activeTagTrack = tagEditorTrack
+  if (activeTagTrack != null) {
+    LocalTagEditorSheet(
+      track = activeTagTrack,
+      onSaved = {},
+      onDismiss = { tagEditorTrack = null },
+    )
+  }
+
+  if (showLyricPosterSheet) {
+    val activeLyricIdx by AppGraph.playbackManager.activeLyricIndex.collectAsStateWithLifecycle()
+    LyricPosterSheet(
+      track = playbackState.currentTrack,
+      lyrics = playbackState.lyrics,
+      activeIndex = activeLyricIdx,
+      onDismiss = { showLyricPosterSheet = false },
+    )
+  }
+
+  if (showStatsSheet) {
+    ListeningStatsSheet(
+      onPlayTracks = { track, queue -> AppGraph.playbackManager.playTrack(track, queue) },
+      onDismiss = { showStatsSheet = false },
+    )
+  }
+
+  val snackbarBottomPadding = when {
+    showPlayDetail -> navBottom + 20.dp
+    isHorizontal -> navBottom + 88.dp
+    else -> navBottom + 156.dp
+  }
+  CompositionLocalProvider(LocalXmusicHazeState provides if (isHorizontal) null else hazeState) {
+    XmusicSnackbarHost(
+      hostState = snackbarHostState,
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(bottom = snackbarBottomPadding),
+    )
   }
 }
 

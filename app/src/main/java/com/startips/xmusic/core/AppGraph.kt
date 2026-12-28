@@ -40,6 +40,7 @@ import com.startips.xmusic.core.util.SystemUiHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -174,6 +175,8 @@ object AppGraph {
             alwaysRecord = true,
           )
         }
+        // Defer background WASM hot-update network check so cold-start UI & audio init are never starved.
+        delay(6_000L)
         val outcome = runCatching { musicSdkRegistry.checkAndApplyHotUpdate() }.getOrNull()
         if (outcome != null && outcome.status == NativeHotUpdateStatus.UPDATED) {
           appLogRepository.log(

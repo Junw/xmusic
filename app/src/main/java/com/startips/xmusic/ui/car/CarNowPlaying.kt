@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,14 +33,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -58,6 +53,7 @@ import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
+import com.startips.xmusic.playback.PlaybackProgressState
 import com.startips.xmusic.playback.PlaybackUiState
 import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
 import com.startips.xmusic.ui.dialog.QualitySwitchSheet
@@ -257,24 +253,26 @@ private fun CarSwipeableArtwork(
       targetState = trackId to imgUrl,
       transitionSpec = {
         val dir = if (slideDir >= 0) 1 else -1
-        (slideInVertically(tween(320, easing = FastOutSlowInEasing)) { fullHeight -> dir * (fullHeight * 0.55f).toInt() } +
-          fadeIn(tween(260)) +
-          scaleIn(tween(320, easing = FastOutSlowInEasing), initialScale = 0.90f)) togetherWith
-          (slideOutVertically(tween(280, easing = FastOutSlowInEasing)) { fullHeight -> -dir * (fullHeight * 0.55f).toInt() } +
-            fadeOut(tween(220)) +
-            scaleOut(tween(280, easing = FastOutSlowInEasing), targetScale = 0.90f))
+        (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { fullHeight -> dir * (fullHeight * 0.45f).toInt() } +
+          fadeIn(tween(200)) +
+          scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.92f)) togetherWith
+          (slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { fullHeight -> -dir * (fullHeight * 0.45f).toInt() } +
+            fadeOut(tween(180)) +
+            scaleOut(tween(220, easing = FastOutSlowInEasing), targetScale = 0.92f))
       },
       label = "car_artwork_swipe",
     ) { (_, url) ->
       Box(
         modifier = Modifier.graphicsLayer {
           val off = dragOffset.value
-          val frac = (abs(off) / maxDragPx).coerceIn(0f, 1f)
-          translationY = off
-          val s = 1f - 0.07f * frac
-          scaleX = s
-          scaleY = s
-          alpha = 1f - 0.22f * frac
+          if (off != 0f) {
+            val frac = (abs(off) / maxDragPx).coerceIn(0f, 1f)
+            translationY = off
+            val s = 1f - 0.07f * frac
+            scaleX = s
+            scaleY = s
+            alpha = 1f - 0.22f * frac
+          }
         },
       ) {
         CarArt(url, side, elevated = true)
@@ -283,23 +281,17 @@ private fun CarSwipeableArtwork(
   }
 }
 
-// Seamless continuous draggable progress bar (zero gap between played and unplayed,
-// generous 40dp touch zone for car scrubbing, live timestamp preview).
+// Zero-recomposition continuous draggable progress bar: reads playback progress only inside
+// the Canvas draw phase and updates time text only once per integer second.
 @Composable
 private fun CarProgress(fallbackDuration: Double) {
-  val progress by AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
-  val duration = progress.durationSec.takeIf { it > 0 } ?: fallbackDuration
+  val progressState = AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
   var dragging by remember { mutableStateOf(false) }
   var dragFraction by remember { mutableFloatStateOf(0f) }
   var trackWidthPx by remember { mutableFloatStateOf(1f) }
-
-  val liveFraction = if (duration > 0) (progress.positionSec / duration).toFloat().coerceIn(0f, 1f) else 0f
-  val shownFraction = if (dragging) dragFraction else liveFraction
-  val shownSec = if (dragging && duration > 0) (dragFraction * duration) else progress.positionSec
   val barHeight by animateDpAsState(if (dragging) 10.dp else 6.dp, label = "car_seek_height")
   val thumbRadius by animateDpAsState(if (dragging) 10.dp else 7.dp, label = "car_seek_thumb")
   val ink = carInk()
-  val latestDuration by rememberUpdatedState(duration)
 
   Spacer(Modifier.height(6.dp))
   Box(
@@ -307,15 +299,15 @@ private fun CarProgress(fallbackDuration: Double) {
       .fillMaxWidth()
       .height(40.dp)
       .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1).toFloat() }
-      .pointerInput(Unit) {
+      .pointerInput(fallbackDuration) {
         detectTapGestures { offset ->
-          val dur = latestDuration
+          val dur = progressState.value.durationSec.takeIf { it > 0 } ?: fallbackDuration
           if (dur <= 0) return@detectTapGestures
           val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
           AppGraph.playbackManager.seekTo(frac * dur)
         }
       }
-      .pointerInput(Unit) {
+      .pointerInput(fallbackDuration) {
         detectHorizontalDragGestures(
           onDragStart = { offset ->
             dragging = true
@@ -323,7 +315,7 @@ private fun CarProgress(fallbackDuration: Double) {
           },
           onDragCancel = { dragging = false },
           onDragEnd = {
-            val dur = latestDuration
+            val dur = progressState.value.durationSec.takeIf { it > 0 } ?: fallbackDuration
             val target = dragFraction
             dragging = false
             if (dur > 0) AppGraph.playbackManager.seekTo(target * dur)
@@ -336,6 +328,11 @@ private fun CarProgress(fallbackDuration: Double) {
     contentAlignment = Alignment.Center,
   ) {
     Canvas(Modifier.fillMaxSize()) {
+      val prog = progressState.value
+      val duration = prog.durationSec.takeIf { it > 0 } ?: fallbackDuration
+      val liveFraction = if (duration > 0) (prog.positionSec / duration).toFloat().coerceIn(0f, 1f) else 0f
+      val shownFraction = if (dragging) dragFraction else liveFraction
+
       val h = barHeight.toPx()
       val r = thumbRadius.toPx()
       val pad = r
@@ -344,14 +341,12 @@ private fun CarProgress(fallbackDuration: Double) {
       val top = cy - h * 0.5f
       val corner = CornerRadius(h * 0.5f, h * 0.5f)
 
-      // Continuous full-width unplayed track (zero gap, zero stop dot).
       drawRoundRect(
         color = ink.copy(alpha = 0.18f),
         topLeft = Offset(pad, top),
         size = Size(usableW, h),
         cornerRadius = corner,
       )
-      // Seamless played track drawn directly over unplayed track.
       val fillW = (usableW * shownFraction).coerceIn(0f, usableW)
       if (fillW > 0f) {
         drawRoundRect(
@@ -361,7 +356,6 @@ private fun CarProgress(fallbackDuration: Double) {
           cornerRadius = corner,
         )
       }
-      // Crisp circular thumb handle.
       drawCircle(
         color = ink,
         radius = r,
@@ -369,14 +363,32 @@ private fun CarProgress(fallbackDuration: Double) {
       )
     }
   }
+  CarProgressTimestamps(progressState, fallbackDuration, dragging, dragFraction)
+}
+
+@Composable
+private fun CarProgressTimestamps(
+  progressState: State<PlaybackProgressState>,
+  fallbackDuration: Double,
+  dragging: Boolean,
+  dragFraction: Float,
+) {
+  val times by remember(progressState, fallbackDuration, dragging, dragFraction) {
+    derivedStateOf {
+      val prog = progressState.value
+      val dur = prog.durationSec.takeIf { it > 0 } ?: fallbackDuration
+      val sec = if (dragging && dur > 0) (dragFraction * dur) else prog.positionSec
+      formatPlayTime(sec.toInt().toDouble()) to formatPlayTime(dur.toInt().toDouble())
+    }
+  }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-    CarText(formatPlayTime(shownSec), 15, muted = !dragging)
-    CarText(formatPlayTime(duration), 15, muted = true)
+    CarText(times.first, 15, muted = !dragging)
+    CarText(times.second, 15, muted = true)
   }
 }
 
-// Smooth-scrolling cockpit lyrics with vertical edge feathering, tap-to-seek,
-// and optional translation subtitle.
+// High-FPS 8295 cockpit lyrics: zero Offscreen FBO allocations, zero per-row animation
+// objects, natural distance-based opacity feathering, tap-to-seek, optional translation.
 @Composable
 private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Boolean) {
   val index by AppGraph.playbackManager.activeLyricIndex.collectAsStateWithLifecycle()
@@ -405,21 +417,7 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Bo
 
     LazyColumn(
       state = listState,
-      modifier = Modifier
-        .fillMaxSize()
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
-          drawContent()
-          drawRect(
-            brush = Brush.verticalGradient(
-              0f to Color.Transparent,
-              0.14f to Color.Black,
-              0.86f to Color.Black,
-              1f to Color.Transparent,
-            ),
-            blendMode = BlendMode.DstIn,
-          )
-        },
+      modifier = Modifier.fillMaxSize(),
       contentPadding = PaddingValues(vertical = edgePad),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(if (wide) 18.dp else 10.dp),
@@ -427,14 +425,12 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Bo
       itemsIndexed(lines, key = { idx, line -> "${line.time}_$idx" }) { idx, line ->
         val dist = abs(idx - current)
         val active = dist == 0
-        val targetAlpha = when (dist) {
+        val lineAlpha = when (dist) {
           0 -> 1f
-          1 -> 0.52f
-          2 -> 0.34f
-          else -> 0.22f
+          1 -> 0.50f
+          2 -> 0.30f
+          else -> 0.16f
         }
-        val animAlpha by animateFloatAsState(targetAlpha, tween(260), label = "car_lrc_a")
-        val animScale by animateFloatAsState(if (active) 1f else 0.92f, tween(260), label = "car_lrc_s")
         val translation = if (showTranslation) {
           line.extendedLyrics.firstOrNull()?.takeIf { it.isNotBlank() }
         } else {
@@ -445,20 +441,15 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Bo
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .clickable { AppGraph.playbackManager.seekTo(line.time / 1000.0) }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .graphicsLayer {
-              alpha = animAlpha
-              scaleX = animScale
-              scaleY = animScale
-            },
+            .padding(horizontal = 12.dp, vertical = 6.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           Text(
             text = line.text,
-            color = ink,
-            fontSize = (if (active) (if (wide) 31 else 23) else (if (wide) 24 else 18)).sp,
-            lineHeight = (if (active) (if (wide) 40 else 30) else (if (wide) 32 else 24)).sp,
+            color = ink.copy(alpha = lineAlpha),
+            fontSize = (if (active) (if (wide) 31 else 23) else (if (wide) 23 else 17)).sp,
+            lineHeight = (if (active) (if (wide) 40 else 30) else (if (wide) 31 else 23)).sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             textAlign = TextAlign.Center,
             maxLines = 3,
@@ -467,7 +458,7 @@ private fun CarLyrics(state: PlaybackUiState, wide: Boolean, showTranslation: Bo
           if (translation != null) {
             Text(
               text = translation,
-              color = ink.copy(alpha = 0.78f),
+              color = ink.copy(alpha = lineAlpha * 0.78f),
               fontSize = (if (wide) 18 else 14).sp,
               lineHeight = (if (wide) 24 else 19).sp,
               fontWeight = FontWeight.Normal,

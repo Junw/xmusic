@@ -1,9 +1,7 @@
 package com.startips.xmusic.ui.car
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -49,6 +46,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
@@ -57,12 +56,14 @@ import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
 import com.startips.xmusic.playback.PlayMode
+import com.startips.xmusic.playback.PlaybackProgressState
 import com.startips.xmusic.playback.PlaybackUiState
 
 
 private val ART_PLACEHOLDER_BRUSH = Brush.linearGradient(
   listOf(Color(0xFF4C8E9E), Color(0xFF335278), Color(0xFF4A3B66)),
 )
+private val ART_CARD_SHAPE = RoundedCornerShape(12)
 
 internal val LocalCarAccent = compositionLocalOf { Color(0xFF5FA8D3) }
 
@@ -88,10 +89,7 @@ internal fun CarShell(
     val rawSeed = state.coverSeedColor?.takeIf { settings.dynamicCoverColor } ?: Color(0xFFCA874C)
     harmonizeCarPalette(rawSeed, dark)
   }
-  val animSpec = remember(reduced) { tween<Color>(durationMillis = if (reduced) 0 else 650) }
-  val orb0State = animateColorAsState(targetPalette.primary, animSpec, label = "car_orb0")
-  val orb1State = animateColorAsState(targetPalette.secondary, animSpec, label = "car_orb1")
-  val orb2State = animateColorAsState(targetPalette.tertiary, animSpec, label = "car_orb2")
+  val backdrop = remember(dark, targetPalette) { CarBackdrop(dark, targetPalette) }
 
   fun select(next: CarTab) {
     tab = next
@@ -109,11 +107,6 @@ internal fun CarShell(
     LocalCarAccent provides targetPalette.primary,
   ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-      val backdrop = remember(constraints.maxWidth, constraints.maxHeight, dark) {
-        CarBackdrop(constraints.maxWidth, constraints.maxHeight, dark) {
-          CarAmbientPalette(orb0State.value, orb1State.value, orb2State.value)
-        }
-      }
       Spacer(Modifier.matchParentSize().drawWithCache { onDrawBehind { backdrop.paint(this) } })
       val insets = WindowInsets.safeDrawing.asPaddingValues()
       val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -124,7 +117,7 @@ internal fun CarShell(
       val space = if (wide) 24.dp else 10.dp
       Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space),
         horizontalArrangement = Arrangement.spacedBy(space)) {
-        if (!focus || compact) CarRail(tab, reduced, backdrop, ::select, hasUpdate = hasUpdate)
+        if (!focus || compact) CarRail(tab, reduced, dark, ::select, hasUpdate = hasUpdate)
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           val now = tab == CarTab.Now
           val fraction = if (wide) .44f else .51f
@@ -222,6 +215,8 @@ internal fun CarShell(
   }
 }
 
+// Draw-phase progress reader: zero parent recompositions on 200ms progress ticks;
+// text timestamps only recompose once per integer second.
 @Composable
 private fun CarMiniBarTrackWithSeek(
   track: MusicTrack,
@@ -229,19 +224,13 @@ private fun CarMiniBarTrackWithSeek(
   modifier: Modifier = Modifier,
   onOpenNow: () -> Unit,
 ) {
-  val progress by AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
-  val duration = progress.durationSec.takeIf { it > 0 } ?: track.durationSec
+  val progressState = AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
   var dragging by remember(track.id) { mutableStateOf(false) }
   var dragFraction by remember(track.id) { mutableFloatStateOf(0f) }
   var trackWidthPx by remember { mutableFloatStateOf(1f) }
-
-  val liveFraction = if (duration > 0) (progress.positionSec / duration).toFloat().coerceIn(0f, 1f) else 0f
-  val shownFraction = if (dragging) dragFraction else liveFraction
-  val shownSec = if (dragging && duration > 0) (dragFraction * duration) else progress.positionSec
   val barHeight by animateDpAsState(if (dragging) 7.dp else 4.5.dp, label = "mini_seek_h")
   val thumbRadius by animateDpAsState(if (dragging) 8.dp else 5.5.dp, label = "mini_seek_r")
   val ink = carInk()
-  val latestDuration by rememberUpdatedState(duration)
 
   Column(
     modifier = modifier.fillMaxHeight(),
@@ -264,10 +253,12 @@ private fun CarMiniBarTrackWithSeek(
           CarText("· ${track.singer}", 14, muted = true)
         }
       }
-      CarText(
-        "${formatPlayTime(shownSec)} / ${formatPlayTime(duration)}",
-        if (wide) 13 else 12,
-        muted = !dragging,
+      CarSecondTickTime(
+        progressState = progressState,
+        fallbackDuration = track.durationSec,
+        dragging = dragging,
+        dragFraction = dragFraction,
+        fontSize = if (wide) 13 else 12,
       )
     }
     Box(
@@ -277,7 +268,7 @@ private fun CarMiniBarTrackWithSeek(
         .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1).toFloat() }
         .pointerInput(track.id) {
           detectTapGestures { offset ->
-            val dur = latestDuration
+            val dur = progressState.value.durationSec.takeIf { it > 0 } ?: track.durationSec
             if (dur <= 0) return@detectTapGestures
             val frac = (offset.x / trackWidthPx).coerceIn(0f, 1f)
             AppGraph.playbackManager.seekTo(frac * dur)
@@ -291,7 +282,7 @@ private fun CarMiniBarTrackWithSeek(
             },
             onDragCancel = { dragging = false },
             onDragEnd = {
-              val dur = latestDuration
+              val dur = progressState.value.durationSec.takeIf { it > 0 } ?: track.durationSec
               val target = dragFraction
               dragging = false
               if (dur > 0) AppGraph.playbackManager.seekTo(target * dur)
@@ -304,6 +295,11 @@ private fun CarMiniBarTrackWithSeek(
       contentAlignment = Alignment.Center,
     ) {
       Canvas(Modifier.fillMaxSize()) {
+        val prog = progressState.value
+        val dur = prog.durationSec.takeIf { it > 0 } ?: track.durationSec
+        val liveFraction = if (dur > 0) (prog.positionSec / dur).toFloat().coerceIn(0f, 1f) else 0f
+        val shownFraction = if (dragging) dragFraction else liveFraction
+
         val h = barHeight.toPx()
         val r = thumbRadius.toPx()
         val pad = r
@@ -337,6 +333,25 @@ private fun CarMiniBarTrackWithSeek(
 }
 
 @Composable
+private fun CarSecondTickTime(
+  progressState: State<PlaybackProgressState>,
+  fallbackDuration: Double,
+  dragging: Boolean,
+  dragFraction: Float,
+  fontSize: Int,
+) {
+  val label by remember(progressState, fallbackDuration, dragging, dragFraction) {
+    derivedStateOf {
+      val prog = progressState.value
+      val dur = prog.durationSec.takeIf { it > 0 } ?: fallbackDuration
+      val sec = if (dragging && dur > 0) (dragFraction * dur) else prog.positionSec
+      "${formatPlayTime(sec.toInt().toDouble())} / ${formatPlayTime(dur.toInt().toDouble())}"
+    }
+  }
+  CarText(label, fontSize, muted = !dragging)
+}
+
+@Composable
 internal fun CarText(text: String, size: Int, modifier: Modifier = Modifier, bold: Boolean = false, muted: Boolean = false) {
   Text(
     text, modifier, color = carInk().copy(if (muted) .69f else 1f),
@@ -346,45 +361,43 @@ internal fun CarText(text: String, size: Int, modifier: Modifier = Modifier, bol
 }
 
 @Composable
-internal fun CarArt(url: String?, side: Dp, elevated: Boolean = false) {
-  val shape = RoundedCornerShape(12)
+internal fun CarArt(
+  url: String?,
+  side: Dp,
+  elevated: Boolean = false,
+  modifier: Modifier = Modifier.size(side),
+) {
   val context = LocalContext.current
-  val px = with(LocalDensity.current) { side.roundToPx().coerceIn(96, 720) }
+  val px = with(LocalDensity.current) { side.roundToPx().coerceIn(96, 640) }
+  val hasUrl = !url.isNullOrBlank()
   val request = remember(url, px) {
-    url?.takeIf { it.isNotBlank() }?.let {
+    if (!hasUrl) null
+    else {
       ImageRequest.Builder(context)
-        .data(it)
+        .data(url)
         .size(px)
-        .crossfade(180)
+        .allowRgb565(true)
+        .allowHardware(true)
+        .crossfade(120)
         .build()
     }
   }
   val ink = carInk()
-  val boxMod = Modifier
-    .size(side)
-    .then(
-      if (elevated) {
-        Modifier.shadow(
-          elevation = 22.dp,
-          shape = shape,
-          ambientColor = Color.Black.copy(alpha = 0.45f),
-          spotColor = Color.Black.copy(alpha = 0.55f),
-        )
+  Box(
+    modifier
+      .clip(ART_CARD_SHAPE)
+      .background(ART_PLACEHOLDER_BRUSH)
+      .border(BorderStroke(1.dp, ink.copy(if (elevated) .20f else .08f)), ART_CARD_SHAPE),
+    contentAlignment = Alignment.Center,
+  ) {
+    // Only draw fallback art when there is no cover URL (eliminates hidden 100% overdraw).
+    if (!hasUrl) {
+      if (side >= 140.dp) {
+        CoastPlaceholder()
       } else {
-        Modifier
-      },
-    )
-    .clip(shape)
-    .background(ART_PLACEHOLDER_BRUSH)
-    .border(BorderStroke(1.dp, ink.copy(if (elevated) .18f else .08f)), shape)
-
-  Box(boxMod, contentAlignment = Alignment.Center) {
-    if (side >= 140.dp) {
-      CoastPlaceholder()
-    } else {
-      Icon(Icons.Rounded.GraphicEq, null, Modifier.size(side * .54f), tint = Color.White.copy(.75f))
-    }
-    if (request != null) {
+        Icon(Icons.Rounded.GraphicEq, null, Modifier.size(side * .54f), tint = Color.White.copy(.75f))
+      }
+    } else if (request != null) {
       AsyncImage(
         model = request,
         contentDescription = null,
@@ -395,7 +408,7 @@ internal fun CarArt(url: String?, side: Dp, elevated: Boolean = false) {
   }
 }
 
-// A local illustration keeps the hero artwork stable while Coil loads or the device is offline.
+// Local illustration shown only when no track cover URL is available.
 @Composable
 private fun CoastPlaceholder() {
   Spacer(Modifier.fillMaxSize().drawWithCache {
@@ -421,20 +434,11 @@ private fun CoastPlaceholder() {
       lineTo(w, h)
       close()
     }
-    val waves = List(36) { i ->
-      val y = h * (.526f + .0045f * i)
-      val x = sun.x + ((i * 17) % 13 - 6) * .007f * w
-      val width = (.015f + .007f * (i * 11 % 9)) * w
-      Offset(x - width, y) to Offset(x + width, y)
-    }
     onDrawBehind {
       drawRect(sky)
       drawRect(glow)
       drawCircle(Color(0xFFFFF3BF), w * .069f, sun)
       drawPath(distant, Color(0xFF7B7782))
-      waves.forEachIndexed { i, (a, b) ->
-        drawLine(Color(0xFFFFEEC0).copy(.79f - .019f*i), a, b, h * .0025f)
-      }
       drawPath(shore, Color(0xFF16354A))
     }
   })
@@ -491,8 +495,8 @@ private fun CarTransport(
     else -> 68.dp
   }
   val playing = state.isPlaying
-  BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-    val extra = !compact && maxWidth >= size * 4 + mainSize + 12.dp
+  val extra = !compact
+  Box(modifier, contentAlignment = Alignment.Center) {
     Row(Modifier.widthIn(max = 460.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
       if (extra) {
         val (icon, label) = when (state.playMode) {

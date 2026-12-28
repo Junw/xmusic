@@ -24,6 +24,16 @@ HSPLcom/startips/xmusic/playback/lyric/LyricPlayer;->**(**)**
 HSPLcom/startips/xmusic/ui/theme/XmusicColorEngine;->**(**)**
 HSPLcom/startips/xmusic/ui/theme/XmusicThemeKt;->**(**)**
 HSPLcom/startips/xmusic/ui/shell/XmusicAppKt;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarShellKt;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarRailKt;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarGlassKt;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarBackdrop;->**(**)**
+HSPLcom/startips/xmusic/ui/car/RailFrame;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarNowPlayingKt;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarDiscoverKt;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarLibraryKt;->**(**)**
+HSPLcom/startips/xmusic/ui/car/CarSearchScreenKt;->**(**)**
+HSPLcom/startips/xmusic/data/car/CarSearchKt;->**(**)**
 HSPLcom/startips/xmusic/ui/components/list/TrackListItemKt;->**(**)**
 HSPLcom/startips/xmusic/ui/components/list/SourceSelectorRowKt;->**(**)**
 HSPLcom/startips/xmusic/ui/components/m3e/ExpressiveButtonKt;->**(**)**

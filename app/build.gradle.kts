@@ -141,6 +141,15 @@ android {
             )
             signingConfig = signingConfigs.getByName("release")
         }
+        // R8 + Resource Shrinking + Baseline Profile AOT build for real-car 8295 testing
+        // (same .debug packageId & debug.keystore so it upgrades directly over preview installs).
+        create("releasePreview") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-perf"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
 
     testOptions {

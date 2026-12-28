@@ -32,6 +32,7 @@ import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.data.car.interleaveUniquePlaylists
 import com.startips.xmusic.data.car.interleaveUniqueTracks
 import com.startips.xmusic.data.car.pickDiverseBoards
+import com.startips.xmusic.data.car.withCarSearchPermit
 import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
@@ -62,6 +63,10 @@ private val CHART_CARD_TINTS = listOf(
   Color(0xFF4B74C4),
 )
 
+private val MORE_CARD_SHAPE = RoundedCornerShape(18.dp)
+private val CHART_CARD_SHAPE = RoundedCornerShape(20.dp)
+private val SHORTCUT_CARD_SHAPE = RoundedCornerShape(22.dp)
+
 @Composable
 internal fun CarDiscover(
   state: PlaybackUiState,
@@ -70,11 +75,9 @@ internal fun CarDiscover(
   onSettings: () -> Unit,
 ) {
   val player = AppGraph.playbackManager
-  val library = AppGraph.playlistRepository
   val status by AppGraph.userApiRepository.status.collectAsStateWithLifecycle()
-  val liked by library.favoriteTracks.collectAsStateWithLifecycle()
-  val recent by library.recentTracks.collectAsStateWithLifecycle()
-  val activeSources = musicSources().take(4).ifEmpty { listOf("wy") }
+  val allSources = musicSources()
+  val activeSources = remember(allSources) { allSources.take(3).ifEmpty { listOf("wy") } }
   val scope = rememberCoroutineScope()
   val ink = carInk()
   val dark = ink == Color.White
@@ -90,33 +93,56 @@ internal fun CarDiscover(
   var discover by remember(activeSources, retry) { mutableStateOf(MultiDiscoverState()) }
   var loadingMorePlaylists by remember(activeSources, retry) { mutableStateOf(false) }
 
-  // Multi-platform concurrent discovery loader (playlists + hot songs + charts across all active sources)
+  // Multi-platform SWR discovery loader: uses fresh disk/memory cache directly when available
+  // (0 network calls), and limits concurrent refreshes via withCarSearchPermit to avoid 8295 IO storms.
   LaunchedEffect(activeSources, retry) {
     val cache = AppGraph.browseCacheRepository
-    // 1. Instant warm-start from disk/memory cache across sources
-    val cachedPlaylists = activeSources.map { src ->
-      runCatching { cache.readCachedSongList(src, "")?.data?.list.orEmpty() }.getOrDefault(emptyList())
+    val forceRefresh = retry > 0
+
+    // 1. Instant warm-start from disk/memory cache across sources (including hot tracks)
+    val plLookups = activeSources.map { src ->
+      src to runCatching { cache.readCachedSongList(src, "") }.getOrNull()
     }
-    val cachedBoards = activeSources.map { src ->
-      runCatching { cache.readCachedLeaderboards(src)?.data.orEmpty() }.getOrDefault(emptyList())
+    val boardLookups = activeSources.map { src ->
+      src to runCatching { cache.readCachedLeaderboards(src) }.getOrNull()
     }
-    val warmPlaylists = interleaveUniquePlaylists(cachedPlaylists)
-    val warmBoards = pickDiverseBoards(cachedBoards, maxCount = 12)
-    if (warmPlaylists.isNotEmpty() || warmBoards.isNotEmpty()) {
+    val warmPlaylists = interleaveUniquePlaylists(plLookups.map { it.second?.data?.list.orEmpty() })
+    val warmBoards = pickDiverseBoards(boardLookups.map { it.second?.data.orEmpty() }, maxCount = 12)
+    val warmHotLookups = boardLookups.mapNotNull { (src, lookup) ->
+      val list = lookup?.data.orEmpty()
+      val hotBoard = list.firstOrNull {
+        it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
+      } ?: list.firstOrNull()
+      hotBoard?.let { src to runCatching { cache.readCachedLeaderboardDetail(src, it.bangId) }.getOrNull() }
+    }
+    val warmHotTracks = interleaveUniqueTracks(
+      warmHotLookups.map { it.second?.data?.list.orEmpty().take(12) },
+      limit = 16,
+    )
+
+    val playlistsFresh = !forceRefresh && warmPlaylists.isNotEmpty() && plLookups.any { it.second?.isStale == false }
+    val boardsFresh = !forceRefresh && warmBoards.isNotEmpty() && boardLookups.any { it.second?.isStale == false }
+    val hotFresh = !forceRefresh && warmHotTracks.isNotEmpty() && warmHotLookups.any { it.second?.isStale == false }
+
+    if (warmPlaylists.isNotEmpty() || warmBoards.isNotEmpty() || warmHotTracks.isNotEmpty()) {
       discover = discover.copy(
         playlists = warmPlaylists,
         boards = warmBoards,
-        loading = true,
+        hotTracks = warmHotTracks,
+        loading = !(playlistsFresh && boardsFresh && hotFresh),
       )
     }
+    if (playlistsFresh && boardsFresh && hotFresh) {
+      return@LaunchedEffect
+    }
 
-    // 2. Concurrent network refresh across active platforms
+    // 2. Refresh only missing or stale sections using bounded concurrency
     try {
       coroutineScope {
-        val plDeferred = activeSources.map { src ->
+        val plDeferred = if (playlistsFresh) null else activeSources.map { src ->
           async {
             try {
-              cache.fetchSongListPage(src, "", 1).list
+              withCarSearchPermit { cache.fetchSongListPage(src, "", 1).list }
             } catch (ce: CancellationException) {
               throw ce
             } catch (_: Exception) {
@@ -124,10 +150,10 @@ internal fun CarDiscover(
             }
           }
         }
-        val boardDeferred = activeSources.map { src ->
+        val boardDeferred = if (boardsFresh) null else activeSources.map { src ->
           async {
             try {
-              src to cache.fetchLeaderboards(src)
+              src to withCarSearchPermit { cache.fetchLeaderboards(src) }
             } catch (ce: CancellationException) {
               throw ce
             } catch (_: Exception) {
@@ -136,40 +162,43 @@ internal fun CarDiscover(
           }
         }
 
-        val freshPlaylists = interleaveUniquePlaylists(plDeferred.awaitAll())
-        val boardPairs = boardDeferred.awaitAll()
-        val freshBoards = pickDiverseBoards(boardPairs.map { it.second }, maxCount = 12)
+        val freshPlaylists = plDeferred?.awaitAll()?.let(::interleaveUniquePlaylists).orEmpty()
+        val boardPairs = boardDeferred?.awaitAll() ?: boardLookups.map { it.first to it.second?.data.orEmpty() }
+        val freshBoards = if (boardsFresh) discover.boards else pickDiverseBoards(boardPairs.map { it.second }, maxCount = 12)
 
         discover = discover.copy(
           playlists = freshPlaylists.ifEmpty { discover.playlists },
           boards = freshBoards.ifEmpty { discover.boards },
-          loading = freshPlaylists.isEmpty() && freshBoards.isEmpty(),
+          loading = !hotFresh && (freshPlaylists.isEmpty() && freshBoards.isEmpty() && discover.playlists.isEmpty()),
           failed = freshPlaylists.isEmpty() && freshBoards.isEmpty() && discover.playlists.isEmpty(),
         )
 
-        // 3. Concurrently fetch top hot-songs chart from each active platform and merge uniquely
-        val hotTrackBatches = boardPairs.mapNotNull { (src, list) ->
-          val hotBoard = list.firstOrNull {
-            it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
-          } ?: list.firstOrNull()
-          hotBoard?.let { src to it.bangId }
-        }.take(4).map { (src, bangId) ->
-          async {
-            try {
-              cache.fetchLeaderboardDetail(src, bangId).list.take(12)
-            } catch (ce: CancellationException) {
-              throw ce
-            } catch (_: Exception) {
-              emptyList()
+        if (!hotFresh) {
+          val hotTrackBatches = boardPairs.mapNotNull { (src, list) ->
+            val hotBoard = list.firstOrNull {
+              it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
+            } ?: list.firstOrNull()
+            hotBoard?.let { src to it.bangId }
+          }.take(3).map { (src, bangId) ->
+            async {
+              try {
+                withCarSearchPermit { cache.fetchLeaderboardDetail(src, bangId).list.take(12) }
+              } catch (ce: CancellationException) {
+                throw ce
+              } catch (_: Exception) {
+                emptyList()
+              }
             }
-          }
-        }.awaitAll()
+          }.awaitAll()
 
-        val mergedHotTracks = interleaveUniqueTracks(hotTrackBatches, limit = 16)
-        discover = discover.copy(
-          hotTracks = mergedHotTracks.ifEmpty { discover.hotTracks },
-          loading = false,
-        )
+          val mergedHotTracks = interleaveUniqueTracks(hotTrackBatches, limit = 16)
+          discover = discover.copy(
+            hotTracks = mergedHotTracks.ifEmpty { discover.hotTracks },
+            loading = false,
+          )
+        } else {
+          discover = discover.copy(loading = false)
+        }
       }
     } catch (ce: CancellationException) {
       throw ce
@@ -283,8 +312,8 @@ internal fun CarDiscover(
       verticalArrangement = Arrangement.spacedBy(14.dp),
       contentPadding = PaddingValues(bottom = 12.dp),
     ) {
-      // Zone 1: 3 Quick-action Hero Cards
-      item(key = "discover_shortcuts") { ShortcutRow(state, liked, recent, status, player, dark) }
+      // Zone 1: 3 Quick-action Hero Cards (collects liked/recent in its own scope)
+      item(key = "discover_shortcuts") { ShortcutRow(state, status, player, dark) }
 
       if (status !is UserApiStatus.Ready) {
         item(key = "discover_no_source") {
@@ -320,14 +349,13 @@ internal fun CarDiscover(
               }
               if (discover.hasMorePlaylists) {
                 item(key = "load_more_playlists") {
-                  val moreShape = RoundedCornerShape(18.dp)
                   Column(
                     Modifier
                       .width(132.dp)
                       .height(152.dp)
-                      .clip(moreShape)
+                      .clip(MORE_CARD_SHAPE)
                       .background(ink.copy(if (dark) .09f else .07f))
-                      .border(BorderStroke(1.dp, ink.copy(.12f)), moreShape)
+                      .border(BorderStroke(1.dp, ink.copy(.12f)), MORE_CARD_SHAPE)
                       .clickable(enabled = !loadingMorePlaylists, onClick = ::loadNextPlaylistPage),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
@@ -390,16 +418,15 @@ internal fun CarDiscover(
               }) { idx ->
                 val board = discover.boards[idx]
                 val tint = CHART_CARD_TINTS[idx % CHART_CARD_TINTS.size]
-                val cardShape = RoundedCornerShape(20.dp)
                 val gradStart = if (dark) tint.copy(.38f) else tint.copy(.22f)
                 val gradEnd = if (dark) tint.copy(.14f) else tint.copy(.08f)
                 Row(
                   Modifier
                     .width(196.dp)
                     .height(78.dp)
-                    .clip(cardShape)
+                    .clip(CHART_CARD_SHAPE)
                     .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
-                    .border(BorderStroke(1.dp, ink.copy(if (dark) .16f else .10f)), cardShape)
+                    .border(BorderStroke(1.dp, ink.copy(if (dark) .16f else .10f)), CHART_CARD_SHAPE)
                     .clickable {
                       detailTitle = board.name
                       detailSource = board.source
@@ -539,12 +566,13 @@ internal fun CarOnlineDetailView(
 @Composable
 private fun ShortcutRow(
   state: PlaybackUiState,
-  liked: List<MusicTrack>,
-  recent: List<MusicTrack>,
   status: UserApiStatus,
   player: com.startips.xmusic.playback.PlaybackManager,
   dark: Boolean,
 ) {
+  val library = AppGraph.playlistRepository
+  val liked by library.favoriteTracks.collectAsStateWithLifecycle()
+  val recent by library.recentTracks.collectAsStateWithLifecycle()
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
     Shortcut(
       R.string.car_shell_resume,
@@ -576,9 +604,7 @@ private fun ShortcutRow(
 @Composable
 private fun PlaylistCard(entry: SongListItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
   Column(modifier.clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f)) {
-      CarArt(entry.img, maxWidth)
-    }
+    CarArt(entry.img, side = 152.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
     CarText(entry.name, 15, bold = true)
   }
 }
@@ -593,16 +619,15 @@ private fun RowScope.Shortcut(
   onClick: () -> Unit,
 ) {
   val ink = carInk()
-  val shape = RoundedCornerShape(22.dp)
   val startAlpha = if (dark) .40f else .24f
   val endAlpha = if (dark) .14f else .08f
   Row(
     Modifier
       .weight(1f)
       .height(82.dp)
-      .clip(shape)
+      .clip(SHORTCUT_CARD_SHAPE)
       .background(Brush.linearGradient(listOf(color.copy(startAlpha), color.copy(endAlpha))))
-      .border(BorderStroke(1.dp, ink.copy(if (dark) .16f else .10f)), shape)
+      .border(BorderStroke(1.dp, ink.copy(if (dark) .16f else .10f)), SHORTCUT_CARD_SHAPE)
       .clickable(enabled = enabled, onClick = onClick)
       .padding(horizontal = 16.dp),
     verticalAlignment = Alignment.CenterVertically,

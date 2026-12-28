@@ -3059,11 +3059,18 @@ class PlaybackManager(
     }
   }
 
+  private var lastDesktopLyricActive: Boolean = false
+
   private fun syncDesktopLyricOverlay() {
     val s = settingsRepository.settings.value
     val st = _state.value
-    val line = st.lyrics.getOrNull(_activeLyricIndex.value)
-    val accentArgb = (
+    val active = s.desktopLyricEnabled && (st.isPlaying || st.isBuffering)
+    if (!active && !lastDesktopLyricActive) return
+    lastDesktopLyricActive = active
+    val line = if (active) st.lyrics.getOrNull(_activeLyricIndex.value) else null
+    val accentArgb = if (!active) {
+      0
+    } else (
       if (s.dynamicCoverColor && st.coverSeedColor != null) {
         st.coverSeedColor
       } else {
@@ -3072,11 +3079,11 @@ class PlaybackManager(
       }
       ).toArgb()
     desktopLyricOverlay.update(
-      enabled = s.desktopLyricEnabled && (st.isPlaying || st.isBuffering),
+      enabled = active,
       locked = s.desktopLyricLocked,
       fontSizeSp = s.desktopLyricFontSize,
       primaryLyric = line?.text.orEmpty(),
-      translation = if (s.showLyricTranslation) line?.extendedLyrics?.firstOrNull().orEmpty() else "",
+      translation = if (active && s.showLyricTranslation) line?.extendedLyrics?.firstOrNull().orEmpty() else "",
       accentArgb = accentArgb,
     )
   }
@@ -3127,8 +3134,8 @@ class PlaybackManager(
             _activeLyricIndex.value = idx
           }
           if (sSnap.savePlayTime &&
-            abs(pos - lastPersistedPositionSec) >= 2.0 &&
-            nowMs - lastPersistAtMs >= 2500L
+            abs(pos - lastPersistedPositionSec) >= 6.0 &&
+            nowMs - lastPersistAtMs >= 8000L
           ) {
             persistPlaybackProgress(sync = false, forcePositionSec = pos)
           }

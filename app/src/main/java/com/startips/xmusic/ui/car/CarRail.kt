@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -24,14 +25,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.startips.xmusic.R
@@ -92,254 +88,227 @@ private class RailController(private val scope: CoroutineScope, tab: CarTab, pri
   fun stop() { job?.cancel() }
 }
 
-// Expands child drawing bounds by `bleed` on all four sides without changing the
-// composable's own layout footprint so lifted Liquid Glass lenses and shadows never clip.
-private fun Modifier.overflowBleed(bleed: Dp): Modifier = layout { measurable, constraints ->
-  val bleedPx = bleed.roundToPx()
-  val childConstraints = constraints.copy(
-    minWidth = (constraints.minWidth + bleedPx * 2).coerceAtLeast(0),
-    maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + bleedPx * 2 else constraints.maxWidth,
-    minHeight = (constraints.minHeight + bleedPx * 2).coerceAtLeast(0),
-    maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + bleedPx * 2 else constraints.maxHeight,
-  )
-  val placeable = measurable.measure(childConstraints)
-  val w = (placeable.width - bleedPx * 2).coerceAtLeast(0)
-  val h = (placeable.height - bleedPx * 2).coerceAtLeast(0)
-  layout(w, h) {
-    placeable.place(-bleedPx, -bleedPx)
-  }
-}
-
+/**
+ * Pure 3-tab Liquid Glass navigation capsule optimized for Snapdragon 8295 car head units:
+ * Uses direct GPU hardware Canvas primitives (zero RuntimeShader / RenderEffect offscreen
+ * readback stalls) while preserving crystal specular bevels and spring jelly stretch physics.
+ */
 @Composable
 internal fun CarRail(
-  tab: CarTab, reduced: Boolean, backdrop: CarBackdrop,
+  tab: CarTab,
+  reduced: Boolean,
+  dark: Boolean,
   onTab: (CarTab) -> Unit,
   hasUpdate: Boolean = false,
 ) {
-  val ink = if (backdrop.dark) Color.White else Color(0xFF0C1017)
-  val accent = if (backdrop.dark) Color(0xFF79CAFF) else Color(0xFF005FCA)
+  val ink = if (dark) Color.White else Color(0xFF0C1017)
+  val accent = if (dark) Color(0xFF79CAFF) else Color(0xFF005FCA)
   val scope = rememberCoroutineScope()
   val simple = reduced || !ValueAnimator.areAnimatorsEnabled()
   val controller = remember(scope, simple) { RailController(scope, tab, simple) }
-  // The tint travels with the lens. Accessibility follows the committed page.
   val highlighted by remember(controller) {
     derivedStateOf { controller.frame.position.roundToInt().coerceIn(0, CarTab.entries.lastIndex) }
   }
   val currentSelect by rememberUpdatedState(onTab)
   val currentTab by rememberUpdatedState(tab)
-  val trayGlass = remember(reduced) { if (reduced) null else createRailTrayGlass() }
-  val lensEffect = remember(simple) { if (simple) null else createRailLensEffect() }
-  val screenDensity = LocalDensity.current
-  val bleed = 22.dp
-  val bleedPx = with(screenDensity) { bleed.toPx() }
   DisposableEffect(controller) { onDispose { controller.stop() } }
   LaunchedEffect(tab, controller) { controller.release(tab.ordinal) }
 
-  // Pure 3-tab Apple Liquid Glass navigation capsule (Settings lives cleanly in Library top-right).
   BoxWithConstraints(Modifier.fillMaxHeight().width(82.dp), contentAlignment = Alignment.Center) {
     val inset = 6.dp
     val maxTabsHeight = (maxHeight - inset * 2).coerceAtLeast(192.dp)
     val pitch = (maxTabsHeight / CarTab.entries.size).coerceIn(72.dp, 100.dp)
     val capsuleHeight = pitch * CarTab.entries.size + inset * 2
 
-    var capsuleOrigin by remember { mutableStateOf(Offset.Zero) }
     Box(
       modifier = Modifier
         .width(82.dp)
         .height(capsuleHeight)
-        .overflowBleed(bleed),
-    ) {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { capsuleOrigin = it.positionInRoot() }
-            .graphicsLayer {
-              clip = false
-              val frame = controller.frame
-              if (lensEffect != null && frame.lift > 0.001f) {
-                val insetPx = inset.toPx()
-                val pitchPx = pitch.toPx()
-                val pillH = (pitchPx - 6.dp.toPx()).coerceAtLeast(56.dp.toPx())
-                val pillW = (size.width - bleedPx * 2f) - 12.dp.toPx()
-                val centerY = bleedPx + insetPx + (frame.position + .5f) * pitchPx
-                renderEffect = lensEffect.create(
-                  backdrop = backdrop,
-                  layerSize = size,
-                  origin = capsuleOrigin,
-                  density = screenDensity.density,
-                  centerX = size.width * 0.5f,
-                  centerY = centerY,
-                  baseWidth = pillW,
-                  baseHeight = pillH,
-                  frame = frame,
-                )
-              } else {
-                renderEffect = null
-              }
-            },
-        ) {
-          Canvas(Modifier.matchParentSize()) {
-            val frame = controller.frame
-            val insetPx = inset.toPx()
-            val pitchPx = pitch.toPx()
-            val pillH = (pitchPx - 6.dp.toPx()).coerceAtLeast(56.dp.toPx())
-            val y = bleedPx + insetPx + (frame.position + .5f) * pitchPx
-            if (trayGlass != null) {
-              trayGlass.drawCapsule(this, backdrop, capsuleOrigin, bleedPx, y, pillH, frame)
-            } else {
-              drawCapsuleFallback(bleedPx, y, pillH, ink, backdrop.dark, frame)
-            }
+        .drawWithCache {
+          val radius = CornerRadius(size.width * 0.5f)
+          val white = Color.White
+          val baseFill = if (dark) {
+            Brush.verticalGradient(listOf(white.copy(.16f), white.copy(.08f), white.copy(.13f)))
+          } else {
+            Brush.verticalGradient(listOf(white.copy(.72f), white.copy(.50f), white.copy(.64f)))
           }
+          val rimBrush = Brush.linearGradient(
+            colors = if (dark) {
+              listOf(white.copy(.56f), white.copy(.12f), white.copy(.34f))
+            } else {
+              listOf(white.copy(.94f), white.copy(.42f), white.copy(.78f))
+            },
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
+          )
+          val rimStroke = Stroke(1.3.dp.toPx())
+          onDrawBehind {
+            drawRoundRect(baseFill, Offset.Zero, size, radius)
+            drawRoundRect(rimBrush, Offset.Zero, size, radius, style = rimStroke)
+          }
+        },
+    ) {
+      Canvas(Modifier.matchParentSize()) {
+        val frame = controller.frame
+        val insetPx = inset.toPx()
+        val pitchPx = pitch.toPx()
+        val pillH = (pitchPx - 6.dp.toPx()).coerceAtLeast(56.dp.toPx())
+        val y = insetPx + (frame.position + .5f) * pitchPx
+        drawLiquidGlassPill(y, pillH, dark, frame)
+      }
 
-          // Parent observes touch before selectable children so drag scrubs seamlessly
-          // and taps commit cleanly without a 1-frame snap-back reversal.
+      Column(
+        Modifier
+          .fillMaxSize()
+          .padding(vertical = inset)
+          .pointerInput(controller, pitch) {
+            val step = pitch.toPx()
+            val half = step / 2f
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+              val initial = ((down.position.y - half) / step).roundToInt().coerceIn(0, 2)
+              val grab = down.position.y - (initial * step + half)
+              if (abs(grab) > half) return@awaitEachGesture
+              fun light(x: Float) = (2f * x / size.width - 1f).coerceIn(-1f, 1f)
+              var dragging = false
+              var destination = currentTab.ordinal
+              controller.touch(initial.toFloat(), light(down.position.x), false)
+              try {
+                while (true) {
+                  val event = awaitPointerEvent(PointerEventPass.Initial)
+                  val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                  if (change.isConsumed) break
+                  val p = change.position
+                  if (!dragging && abs(p.y - down.position.y) > viewConfiguration.touchSlop) {
+                    dragging = true
+                  }
+                  val location = ((p.y - half - grab) / step).coerceIn(0f, 2f)
+                  if (dragging) change.consume()
+                  if (!change.pressed) {
+                    val inHorizBounds = p.x in -size.width * .6f..size.width * 1.6f
+                    val inVertBounds = p.y in -step * .35f..(size.height + step * .35f)
+                    if (inHorizBounds && inVertBounds) {
+                      destination = if (dragging) location.roundToInt() else initial
+                      if (destination != currentTab.ordinal) {
+                        currentSelect(CarTab.entries[destination])
+                      }
+                    }
+                    break
+                  }
+                  controller.touch(if (dragging) location else initial.toFloat(), light(p.x), dragging)
+                }
+              } finally {
+                controller.release(destination)
+              }
+            }
+          },
+      ) {
+        CarTab.entries.forEach { item ->
+          val selected = item == tab
+          val tint = if (highlighted == item.ordinal) accent else ink
+          val icon = when (item) {
+            CarTab.Now -> Icons.Rounded.GraphicEq
+            CarTab.Discover -> Icons.Rounded.Explore
+            CarTab.Library -> Icons.Rounded.Person
+          }
           Column(
             Modifier
-              .fillMaxSize()
-              .padding(bleed)
-              .padding(vertical = inset)
-              .pointerInput(controller, pitch) {
-                val step = pitch.toPx()
-                val half = step / 2f
-                awaitEachGesture {
-                  val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                  val initial = ((down.position.y - half) / step).roundToInt().coerceIn(0, 2)
-                  val grab = down.position.y - (initial * step + half)
-                  if (abs(grab) > half) return@awaitEachGesture
-                  fun light(x: Float) = (2f * x / size.width - 1f).coerceIn(-1f, 1f)
-                  var dragging = false
-                  var destination = currentTab.ordinal
-                  controller.touch(initial.toFloat(), light(down.position.x), false)
-                  try {
-                    while (true) {
-                      val event = awaitPointerEvent(PointerEventPass.Initial)
-                      val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                      if (change.isConsumed) break
-                      val p = change.position
-                      if (!dragging && abs(p.y - down.position.y) > viewConfiguration.touchSlop) {
-                        dragging = true
-                      }
-                      val location = ((p.y - half - grab) / step).coerceIn(0f, 2f)
-                      if (dragging) change.consume()
-                      if (!change.pressed) {
-                        val inHorizBounds = p.x in -size.width * .6f..size.width * 1.6f
-                        val inVertBounds = p.y in -step * .35f..(size.height + step * .35f)
-                        if (inHorizBounds && inVertBounds) {
-                          destination = if (dragging) location.roundToInt() else initial
-                          if (destination != currentTab.ordinal) {
-                            currentSelect(CarTab.entries[destination])
-                          }
-                        }
-                        break
-                      }
-                      controller.touch(if (dragging) location else initial.toFloat(), light(p.x), dragging)
-                    }
-                  } finally {
-                    controller.release(destination)
-                  }
-                }
-              },
-          ) {
-            CarTab.entries.forEach { item ->
-              val selected = item == tab
-              val tint = if (highlighted == item.ordinal) accent else ink
-              val icon = when (item) {
-                CarTab.Now -> Icons.Rounded.GraphicEq
-                CarTab.Discover -> Icons.Rounded.Explore
-                CarTab.Library -> Icons.Rounded.Person
-              }
-              val useNativeLens = lensEffect != null
-              Column(
-                Modifier
-                  .fillMaxWidth()
-                  .height(pitch)
-                  .selectable(
-                    selected = selected, role = Role.Tab, indication = null,
-                    interactionSource = remember { MutableInteractionSource() },
-                  ) {
-                    if (currentTab != item) {
-                      controller.release(item.ordinal)
-                      onTab(item)
-                    }
-                  }
-                  .graphicsLayer {
-                    // When native RenderEffect lens is active, optical magnification comes
-                    // from the real GPU shader instead of a fake per-item scale.
-                    if (!useNativeLens) {
-                      val frame = controller.frame
-                      val proximity = (1f - abs(frame.position - item.ordinal) * 1.55f).coerceIn(0f, 1f)
-                      val mag = frame.lift * proximity
-                      scaleX = 1f + .085f * mag
-                      scaleY = scaleX
-                    }
-                  },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+              .fillMaxWidth()
+              .height(pitch)
+              .selectable(
+                selected = selected, role = Role.Tab, indication = null,
+                interactionSource = remember { MutableInteractionSource() },
               ) {
-                Box {
-                  Icon(icon, null, Modifier.size(26.dp), tint = tint)
-                  if (hasUpdate && item == CarTab.Library) {
-                    Canvas(
-                      modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 3.dp, y = (-2).dp)
-                        .size(7.dp),
-                    ) {
-                      drawCircle(Color(0xFFFF453A))
-                    }
-                  }
+                if (currentTab != item) {
+                  controller.release(item.ordinal)
+                  onTab(item)
                 }
-                Text(
-                  stringResource(item.label),
-                  color = tint,
-                  fontSize = 13.sp,
-                  fontWeight = FontWeight.Medium,
-                  maxLines = 1,
-                )
+              }
+              .graphicsLayer {
+                val frame = controller.frame
+                val proximity = (1f - abs(frame.position - item.ordinal) * 1.55f).coerceIn(0f, 1f)
+                val mag = frame.lift * proximity
+                val s = 1f + 0.08f * mag
+                scaleX = s
+                scaleY = s
+              },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+          ) {
+            Box {
+              Icon(icon, null, Modifier.size(26.dp), tint = tint)
+              if (hasUpdate && item == CarTab.Library) {
+                Canvas(
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 3.dp, y = (-2).dp)
+                    .size(7.dp),
+                ) {
+                  drawCircle(Color(0xFFFF453A))
+                }
               }
             }
+            Text(
+              stringResource(item.label),
+              color = tint,
+              fontSize = 13.sp,
+              fontWeight = FontWeight.Medium,
+              maxLines = 1,
+            )
           }
         }
       }
     }
+  }
 }
 
-private fun DrawScope.drawCapsuleFallback(
-  bleedPx: Float,
-  center: Float,
+private fun DrawScope.drawLiquidGlassPill(
+  centerY: Float,
   pillHeight: Float,
-  ink: Color,
   dark: Boolean,
   frame: RailFrame,
 ) {
-  val trayTopLeft = Offset(bleedPx, bleedPx)
-  val traySize = Size(size.width - bleedPx * 2f, size.height - bleedPx * 2f)
-  val radius = CornerRadius(traySize.width / 2f)
   val white = Color.White
-  val baseFill = if (dark) {
-    Brush.linearGradient(listOf(white.copy(.15f), white.copy(.06f), white.copy(.11f)))
-  } else {
-    Brush.linearGradient(listOf(white.copy(.68f), white.copy(.46f), white.copy(.60f)))
-  }
-  drawRoundRect(baseFill, trayTopLeft, traySize, radius)
-  drawRoundRect(white.copy(if (dark) .34f else .85f), trayTopLeft, traySize, radius, style = Stroke(1.2.dp.toPx()))
-
   val z = frame.lift
-  val pillW = (traySize.width - 12.dp.toPx()) + (15f * z).dp.toPx()
-  val pillH = pillHeight + (13f * z + 22f * abs(frame.stretch)).dp.toPx()
-  val pos = Offset((size.width - pillW) / 2f, center - pillH / 2f)
+  val pillW = (size.width - 12.dp.toPx()) + (4f * z).dp.toPx()
+  val pillH = (pillHeight + (6f * z + 14f * abs(frame.stretch)).dp.toPx())
+    .coerceAtMost(size.height - 8.dp.toPx())
+  val clampedY = centerY.coerceIn(pillH * 0.5f + 4.dp.toPx(), size.height - pillH * 0.5f - 4.dp.toPx())
+  val pos = Offset((size.width - pillW) * 0.5f + frame.light * z * 2.dp.toPx(), clampedY - pillH * 0.5f)
   val bounds = Size(pillW, pillH)
-  val round = CornerRadius(minOf(pillW, pillH) / 2f)
-  val restFill = if (dark) white.copy(.14f - .06f * z) else white.copy(.65f - .20f * z)
-  drawRoundRect(restFill, pos, bounds, round)
-  if (z == 0f) {
-    drawRoundRect(white.copy(if (dark) .22f else .85f), pos, bounds, round, style = Stroke(1.dp.toPx()))
-    return
+  val round = CornerRadius(minOf(pillW, pillH) * 0.5f)
+
+  val pillFill = if (dark) {
+    Brush.verticalGradient(
+      listOf(white.copy(.22f + .08f * z), white.copy(.11f + .05f * z)),
+      startY = pos.y,
+      endY = pos.y + pillH,
+    )
+  } else {
+    Brush.verticalGradient(
+      listOf(white.copy(.82f - .10f * z), white.copy(.62f - .08f * z)),
+      startY = pos.y,
+      endY = pos.y + pillH,
+    )
   }
-  val light = Offset(size.width * (.28f + frame.light * .22f), pos.y)
-  drawRoundRect(
-    Brush.radialGradient(listOf(white.copy(.50f), Color.Transparent), light, pillW * .75f),
-    pos, bounds, round, alpha = z,
+  drawRoundRect(pillFill, pos, bounds, round)
+
+  if (z > 0.01f) {
+    val lightPos = Offset(size.width * (.32f + frame.light * .24f), pos.y + pillH * .18f)
+    drawRoundRect(
+      Brush.radialGradient(listOf(white.copy(.48f), Color.Transparent), lightPos, pillW * .85f),
+      pos, bounds, round, alpha = z,
+    )
+  }
+
+  val pillRim = Brush.linearGradient(
+    colors = if (dark) {
+      listOf(white.copy(.48f + .36f * z), white.copy(.14f), white.copy(.32f + .24f * z))
+    } else {
+      listOf(white.copy(.96f), white.copy(.52f), white.copy(.84f))
+    },
+    start = pos,
+    end = Offset(pos.x + pillW, pos.y + pillH),
   )
-  drawRoundRect(white.copy(.88f * z), pos, bounds, round, style = Stroke(1.6.dp.toPx()))
+  drawRoundRect(pillRim, pos, bounds, round, style = Stroke((1.1f + 0.5f * z).dp.toPx()))
 }

@@ -88,6 +88,10 @@ internal fun CarPill(label: String, selected: Boolean, enabled: Boolean = true, 
   }
 }
 
+private val TRACK_ROW_SHAPE = RoundedCornerShape(18.dp)
+private val TRACK_MENU_ITEM_SHAPE = RoundedCornerShape(16.dp)
+private val LIBRARY_CARD_SHAPE = RoundedCornerShape(20.dp)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CarTrackRow(
@@ -98,11 +102,18 @@ internal fun CarTrackRow(
   play: () -> Unit,
 ) {
   var showMenu by remember(track.id) { mutableStateOf(false) }
-  val snackbar = LocalXmusicSnackbar.current
-  val resources = LocalResources.current
   val ink = carInk()
   val accent = LocalCarAccent.current
+  val subtitle = remember(track.singer, track.albumName) {
+    when {
+      track.singer.isNotBlank() && track.albumName.isNotBlank() -> "${track.singer} · ${track.albumName}"
+      track.singer.isNotBlank() -> track.singer
+      else -> track.albumName
+    }
+  }
   if (showMenu) {
+    val snackbar = LocalXmusicSnackbar.current
+    val resources = LocalResources.current
     AlertDialog(
       onDismissRequest = { showMenu = false },
       title = { Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -115,7 +126,7 @@ internal fun CarTrackRow(
             Modifier
               .fillMaxWidth()
               .height(60.dp)
-              .clip(RoundedCornerShape(16.dp))
+              .clip(TRACK_MENU_ITEM_SHAPE)
               .background(MaterialTheme.colorScheme.secondaryContainer)
               .clickable {
                 showMenu = false
@@ -133,7 +144,7 @@ internal fun CarTrackRow(
             Modifier
               .fillMaxWidth()
               .height(60.dp)
-              .clip(RoundedCornerShape(16.dp))
+              .clip(TRACK_MENU_ITEM_SHAPE)
               .background(MaterialTheme.colorScheme.surfaceContainerHigh)
               .clickable {
                 showMenu = false
@@ -162,14 +173,13 @@ internal fun CarTrackRow(
       },
     )
   }
-  val rowShape = RoundedCornerShape(18.dp)
   Row(
     Modifier
       .fillMaxWidth()
       .height(78.dp)
-      .clip(rowShape)
+      .clip(TRACK_ROW_SHAPE)
       .background(if (playing) ink.copy(.13f) else Color.Transparent)
-      .then(if (playing) Modifier.border(BorderStroke(1.dp, accent.copy(.42f)), rowShape) else Modifier)
+      .then(if (playing) Modifier.border(BorderStroke(1.dp, accent.copy(.42f)), TRACK_ROW_SHAPE) else Modifier)
       .combinedClickable(onClick = play, onLongClick = { showMenu = true })
       .padding(start = if (playing) 8.dp else 12.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -203,7 +213,7 @@ internal fun CarTrackRow(
     CarArt(track.img, 54.dp)
     Column(Modifier.weight(1f)) {
       CarText(track.name, 19, bold = true)
-      CarText(listOf(track.singer, track.albumName).filter { it.isNotBlank() }.joinToString(" · "), 15, muted = true)
+      CarText(subtitle, 15, muted = true)
     }
     if (playing) Icon(Icons.Rounded.GraphicEq, null, Modifier.size(24.dp), tint = accent)
     if (track.interval.isNotBlank()) CarText(track.interval, 15, muted = true)
@@ -378,14 +388,13 @@ internal fun CarLibrary(
                 val coverUrl = remember(list.id, counts[list.id]) {
                   repo.getTracksSnapshot(list.id).firstNotNullOfOrNull { it.img?.takeIf(String::isNotBlank) }
                 }
-                val cardShape = RoundedCornerShape(20.dp)
                 Row(
                   Modifier
                     .weight(1f)
                     .height(88.dp)
-                    .clip(cardShape)
+                    .clip(LIBRARY_CARD_SHAPE)
                     .background(ink.copy(.08f))
-                    .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
+                    .border(BorderStroke(1.dp, ink.copy(.10f)), LIBRARY_CARD_SHAPE)
                     .clickable { selected = list.id }
                     .padding(12.dp),
                   verticalAlignment = Alignment.CenterVertically,
@@ -412,7 +421,9 @@ internal fun CarLibrary(
 @Composable
 internal fun musicSources(): List<String> {
   val status by AppGraph.userApiRepository.status.collectAsStateWithLifecycle()
-  val supported = (status as? UserApiStatus.Ready)?.sources?.filterValues { "musicUrl" in it.actions }?.keys.orEmpty()
   val ordered = AppGraph.musicSdkRegistry.orderedSources
-  return ordered.filter { it in supported }.ifEmpty { ordered }
+  return remember(status, ordered) {
+    val supported = (status as? UserApiStatus.Ready)?.sources?.filterValues { "musicUrl" in it.actions }?.keys.orEmpty()
+    ordered.filter { it in supported }.ifEmpty { ordered }
+  }
 }

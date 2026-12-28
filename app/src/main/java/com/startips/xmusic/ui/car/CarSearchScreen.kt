@@ -48,13 +48,19 @@ import com.startips.xmusic.data.car.searchCarPlaylists
 import com.startips.xmusic.data.car.withCarSearchPermit
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
+import com.startips.xmusic.data.storage.BrowseCacheRepository
 import com.startips.xmusic.playback.PlaybackUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val SEARCH_CARD_SHAPE = RoundedCornerShape(18.dp)
+private val SEARCH_ARTIST_SHAPE = RoundedCornerShape(20.dp)
 
 private enum class CarSearchTab(val labelRes: Int) {
   Songs(R.string.car_search_tab_songs),
@@ -165,10 +171,13 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
     value = runCatching { AppGraph.musicSdkRegistry.getSearchTips(clean) }.getOrDefault(emptyList()).take(8)
   }
 
-  // Hot search words for empty state
+  // Hot search words for empty state (skip network if cache is fresh)
   val hotWords by produceState<List<String>>(emptyList()) {
-    val cached = AppGraph.browseCacheRepository.peekHotSearch("wy")?.value.orEmpty()
-    if (cached.isNotEmpty()) value = cached
+    val cachedEntry = AppGraph.browseCacheRepository.peekHotSearch("wy")
+    if (cachedEntry != null && cachedEntry.value.isNotEmpty()) {
+      value = cachedEntry.value
+      if (cachedEntry.isFresh(BrowseCacheRepository.TTL_LIST_MS)) return@produceState
+    }
     val fetched = runCatching { AppGraph.browseCacheRepository.fetchHotSearch("wy") }.getOrDefault(emptyList())
     if (fetched.isNotEmpty()) value = fetched
   }
@@ -275,9 +284,11 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
 
     val baseSongResult by produceState(initialValue = CarResults(pending = sources.size), keyword, sources) {
       val repo = AppGraph.playlistRepository
-      val local = (repo.localTracks.value + repo.downloadedTracks.value + repo.favoriteTracks.value)
-        .filter { it.name.contains(keyword, true) || it.singer.contains(keyword, true) || it.albumName.contains(keyword, true) }
-        .distinctBy { it.id }
+      val local = withContext(Dispatchers.Default) {
+        (repo.localTracks.value + repo.downloadedTracks.value + repo.favoriteTracks.value)
+          .filter { it.name.contains(keyword, true) || it.singer.contains(keyword, true) || it.albumName.contains(keyword, true) }
+          .distinctBy { it.id }
+      }
       val localIds = local.mapTo(HashSet()) { it.id }
       searchCarMusic(sources) { source ->
         AppGraph.musicSdkRegistry.get(source)?.searchMusic(keyword, 1, 24)?.list.orEmpty()
@@ -380,7 +391,6 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
           }
         } else {
           val playlistPairs = remember(allPlaylists) { allPlaylists.chunked(2) }
-          val cardShape = RoundedCornerShape(18.dp)
           LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             items(playlistPairs, key = { pair -> pair.joinToString("|") { "${it.source}:${it.id}" } }) { pair ->
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -389,9 +399,9 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
                     Modifier
                       .weight(1f)
                       .height(92.dp)
-                      .clip(cardShape)
+                      .clip(SEARCH_CARD_SHAPE)
                       .background(ink.copy(.075f))
-                      .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
+                      .border(BorderStroke(1.dp, ink.copy(.10f)), SEARCH_CARD_SHAPE)
                       .clickable { openedPlaylist = item }
                       .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -450,7 +460,6 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
           }
         } else {
           val artistPairs = remember(artists) { artists.chunked(2) }
-          val cardShape = RoundedCornerShape(20.dp)
           LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(artistPairs, key = { pair -> pair.joinToString("|") { it.name } }) { pair ->
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -459,9 +468,9 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
                     Modifier
                       .weight(1f)
                       .height(86.dp)
-                      .clip(cardShape)
+                      .clip(SEARCH_ARTIST_SHAPE)
                       .background(ink.copy(.075f))
-                      .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
+                      .border(BorderStroke(1.dp, ink.copy(.10f)), SEARCH_ARTIST_SHAPE)
                       .clickable { openedArtist = group }
                       .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -491,7 +500,6 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
           }
         } else {
           val albumPairs = remember(albums) { albums.chunked(2) }
-          val cardShape = RoundedCornerShape(18.dp)
           LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(albumPairs, key = { pair -> pair.joinToString("|") { "${it.name}:${it.artist}" } }) { pair ->
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -500,9 +508,9 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
                     Modifier
                       .weight(1f)
                       .height(88.dp)
-                      .clip(cardShape)
+                      .clip(SEARCH_CARD_SHAPE)
                       .background(ink.copy(.075f))
-                      .border(BorderStroke(1.dp, ink.copy(.10f)), cardShape)
+                      .border(BorderStroke(1.dp, ink.copy(.10f)), SEARCH_CARD_SHAPE)
                       .clickable { openedAlbum = group }
                       .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,

@@ -25,17 +25,18 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Build and test the preview
+      - name: Build and test the preview (R8 + Baseline Profile AOT)
         run: |
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug \
+          ./gradlew :app:testDebugUnitTest :app:assembleReleasePreview \
             "-PMYAPP_VERSION_SUFFIX=${GITHUB_SHA:0:8}" --no-daemon --stacktrace
       - name: Check and package ARM64 APK
         run: |
           mkdir preview
-          cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk preview/Xmusic-Dev.apk
+          cp app/build/outputs/apk/releasePreview/app-arm64-v8a-releasePreview.apk preview/Xmusic-Car-Perf.apk
           cd preview
-          unzip -Z1 Xmusic-Dev.apk | grep '^lib/arm64-v8a/.*\.so$'
-          sha256sum Xmusic-Dev.apk | tee SHA256SUMS
+          unzip -Z1 Xmusic-Car-Perf.apk | grep '^lib/arm64-v8a/.*\.so$'
+          unzip -Z1 Xmusic-Car-Perf.apk | grep '^assets/dexopt/baseline\.prof$'
+          sha256sum Xmusic-Car-Perf.apk | tee SHA256SUMS
           echo "$GITHUB_SHA" > commit.txt
       - uses: actions/upload-artifact@v6
         with:

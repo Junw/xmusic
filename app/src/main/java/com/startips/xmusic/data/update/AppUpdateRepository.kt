@@ -126,9 +126,11 @@ class AppUpdateRepository(
       if (dash < 0) return trimmed to null
       val base = trimmed.substring(0, dash)
       val pre = trimmed.substring(dash + 1)
-      // Local preview/debug suffixes (e.g. `4.2.4-951786ce-debug` or `4.2.4-debug`) represent
+      // Local preview/debug/perf suffixes (e.g. `4.2.4-951786ce-perf` or `4.2.4-debug`) represent
       // builds of `base` itself, not an older prerelease of `base`.
-      if (pre.equals("debug", ignoreCase = true) || pre.endsWith("-debug", ignoreCase = true)) {
+      if (pre.equals("debug", ignoreCase = true) || pre.endsWith("-debug", ignoreCase = true) ||
+        pre.equals("perf", ignoreCase = true) || pre.endsWith("-perf", ignoreCase = true)
+      ) {
         return base to null
       }
       return base to pre

@@ -21,7 +21,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.WindowCompat
-import com.startips.xmusic.ui.view.DitherNoiseShader
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
@@ -341,12 +340,12 @@ private class XmusicSplashView(
     private val COLOR_SNOW_CREASE = Color.parseColor("#4D68B4E8")
     private val COLOR_NOTE_DEPTH = Color.parseColor("#2B68B4E8")
 
-    private fun buildSnowFlakes(): Array<SnowFlake> = Array(20) { idx ->
+    private fun buildSnowFlakes(): Array<SnowFlake> = Array(10) { idx ->
       val f1 = ((idx * 0.6180339f) % 1f)
       val f2 = (((idx * 7 + 3) * 0.381966f) % 1f)
-      val isCrystal = idx % 4 == 0
+      val isCrystal = idx % 3 == 0
       SnowFlake(
-        xFrac = ((idx + 0.5f) / 20f + (f1 - 0.5f) * 0.04f).coerceIn(0.04f, 0.96f),
+        xFrac = ((idx + 0.5f) / 10f + (f1 - 0.5f) * 0.05f).coerceIn(0.05f, 0.95f),
         yFrac = 0.06f + f2 * 0.84f,
         fallSpeedDp = 14f + f1 * 22f,
         radiusDp = if (isCrystal) (4.2f + f2 * 2.6f) else (1.8f + f2 * 2.2f),
@@ -446,10 +445,6 @@ private class XmusicSplashView(
 
   private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
   private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
-  private val ditherPaint = Paint().apply {
-    shader = DitherNoiseShader.get()
-    alpha = 7
-  }
   private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.FILL
     color = COLOR_SHADOW
@@ -642,10 +637,9 @@ private class XmusicSplashView(
       -1
     }
 
-    // 1. Concept C Ice Cyan sky gradient + sunlit frost glow + anti-banding dither
+    // 1. Concept C Ice Cyan sky gradient + sunlit frost glow (DITHER_FLAG enabled, zero extra dither pass)
     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glowPaint)
-    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), ditherPaint)
 
     // 2. Gentle drifting winter snowflakes across the viewport
     val snowFadeIn = if (reducedMotion) 1f else easeOutCubic((elapsedMs / 420f).coerceIn(0f, 1f))

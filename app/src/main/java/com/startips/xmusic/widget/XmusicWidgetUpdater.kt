@@ -16,6 +16,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.RemoteViews
 import androidx.media3.common.util.UnstableApi
 import com.startips.xmusic.BuildConfig
@@ -36,6 +37,9 @@ object XmusicWidgetUpdater {
   val ACTION_FAVORITE = "${BuildConfig.APPLICATION_ID}.WIDGET_ACTION_FAVORITE"
 
   private const val DEFAULT_ACCENT = 0xFF4DAF7C.toInt()
+  private const val HAS_WIDGETS_CACHE_TTL_MS = 30_000L
+  @Volatile private var cachedHasWidgets: Boolean = false
+  @Volatile private var cachedHasWidgetsAtMs: Long = -1L
   private val widgetIoExecutor = Executors.newSingleThreadExecutor { r ->
     Thread(r, "xmusic-widget-io").apply { isDaemon = true }
   }
@@ -47,16 +51,26 @@ object XmusicWidgetUpdater {
   private var cachedVinylCover: Bitmap? = null
 
   fun hasActiveWidgets(context: Context): Boolean {
-    return try {
+    val now = SystemClock.elapsedRealtime()
+    val cachedAt = cachedHasWidgetsAtMs
+    if (cachedAt >= 0L && now - cachedAt < HAS_WIDGETS_CACHE_TTL_MS) {
+      return cachedHasWidgets
+    }
+    val active = try {
       val appCtx = context.applicationContext
       val mgr = AppWidgetManager.getInstance(appCtx) ?: return false
       val capsuleIds = mgr.getAppWidgetIds(ComponentName(appCtx, XmusicCapsuleWidgetProvider::class.java))
-      if (capsuleIds != null && capsuleIds.isNotEmpty()) return true
-      val cardIds = mgr.getAppWidgetIds(ComponentName(appCtx, XmusicCardWidgetProvider::class.java))
-      cardIds != null && cardIds.isNotEmpty()
+      if (capsuleIds != null && capsuleIds.isNotEmpty()) true
+      else {
+        val cardIds = mgr.getAppWidgetIds(ComponentName(appCtx, XmusicCardWidgetProvider::class.java))
+        cardIds != null && cardIds.isNotEmpty()
+      }
     } catch (_: Exception) {
       false
     }
+    cachedHasWidgets = active
+    cachedHasWidgetsAtMs = now
+    return active
   }
 
   /**
@@ -159,6 +173,8 @@ object XmusicWidgetUpdater {
     val cardIds = mgr.getAppWidgetIds(ComponentName(appCtx, XmusicCardWidgetProvider::class.java))
     val hasCapsule = capsuleIds != null && capsuleIds.isNotEmpty()
     val hasCard = cardIds != null && cardIds.isNotEmpty()
+    cachedHasWidgets = hasCapsule || hasCard
+    cachedHasWidgetsAtMs = SystemClock.elapsedRealtime()
     if (!hasCapsule && !hasCard) return
 
     val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -227,14 +243,18 @@ object XmusicWidgetUpdater {
     val mgr = AppWidgetManager.getInstance(appCtx) ?: return
 
     val capsuleIds = mgr.getAppWidgetIds(ComponentName(appCtx, XmusicCapsuleWidgetProvider::class.java))
-    if (capsuleIds != null && capsuleIds.isNotEmpty()) {
+    val hasCapsule = capsuleIds != null && capsuleIds.isNotEmpty()
+    if (hasCapsule) {
       updateCapsuleWidgets(appCtx, mgr, capsuleIds)
     }
 
     val cardIds = mgr.getAppWidgetIds(ComponentName(appCtx, XmusicCardWidgetProvider::class.java))
-    if (cardIds != null && cardIds.isNotEmpty()) {
+    val hasCard = cardIds != null && cardIds.isNotEmpty()
+    if (hasCard) {
       updateCardWidgets(appCtx, mgr, cardIds)
     }
+    cachedHasWidgets = hasCapsule || hasCard
+    cachedHasWidgetsAtMs = SystemClock.elapsedRealtime()
   }
 
   fun updateCapsuleWidgets(context: Context, mgr: AppWidgetManager, appWidgetIds: IntArray) {
