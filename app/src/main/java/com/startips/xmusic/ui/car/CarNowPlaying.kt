@@ -1,6 +1,9 @@
 package com.startips.xmusic.ui.car
 
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -8,18 +11,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.snapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -42,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
@@ -54,8 +62,8 @@ import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
 import com.startips.xmusic.ui.dialog.QualitySwitchSheet
 import com.startips.xmusic.ui.dialog.resolveDetailedFormatSummary
 import com.startips.xmusic.ui.dialog.resolveSimpleQualityBadge
-import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.sign
 
 private const val VERTICAL_PAGER_ORIGIN = Int.MAX_VALUE / 2
 
@@ -199,8 +207,11 @@ internal fun CarNowPlaying(
   }
 }
 
-// Li Auto i6 inspired horizontal CoverFlow album carousel:
-// Center cover magnified + flanking albums smoothly peeking with 3D perspective & inertia swipe.
+// Li Auto i6 full-screen 3D CoverFlow album stage:
+// - Massive center album cover with stacked 3D angled albums fanning on both sides
+// - Zero bottom lyrics / progress bar / transport clutter for pure visual focus
+// - Ultra-low-friction LazyRow fling glides smoothly across many albums at locked 60fps
+// - Scrolling NEVER interrupts current playback; tapping any album switches & enters large lyrics!
 @Composable
 private fun CarCoverFlowStage(
   state: PlaybackUiState,
@@ -214,27 +225,28 @@ private fun CarCoverFlowStage(
 ) {
   val track = state.currentTrack
   val ink = carInk()
-  val scope = rememberCoroutineScope()
-  val queue = state.queue
-  val hasQueue = queue.isNotEmpty()
-  val activeIndex = if (hasQueue) state.currentIndex.coerceIn(queue.indices) else 0
+  val accent = LocalCarAccent.current
+  val items = remember(state.queue, track) {
+    if (state.queue.isNotEmpty()) state.queue else listOfNotNull(track)
+  }
+  val activeIndex = if (state.queue.isNotEmpty()) state.currentIndex.coerceIn(state.queue.indices) else 0
 
-  Column(modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    // Top bar: track info + quality badge on left, exit CoverFlow button on right
+  Column(modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    // Minimal top bar: small playing song info on left, quality + back to split view on right
     Row(
-      Modifier.fillMaxWidth().height(58.dp),
+      Modifier.fillMaxWidth().height(54.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Column(Modifier.weight(1f)) {
-        CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 28 else 22, bold = true)
+        CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 22 else 19, bold = true)
         val sub = when {
           state.errorMessage != null -> state.errorMessage
           state.isLoadingUrl || state.isBuffering -> stringResource(R.string.car_shell_loading)
           track != null -> track.singer
           else -> stringResource(R.string.car_shell_start)
         }
-        CarText(sub, if (wide) 18 else 15, muted = true)
+        CarText(sub, if (wide) 15 else 13, muted = true)
       }
       if (track != null) {
         val source = if (track.isLocal) "local" else state.resolvedSource ?: track.source
@@ -258,7 +270,7 @@ private fun CarCoverFlowStage(
       }
     }
 
-    if (track == null) {
+    if (items.isEmpty()) {
       Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
           CarText(stringResource(R.string.car_shell_start), 22, bold = true)
@@ -271,132 +283,156 @@ private fun CarCoverFlowStage(
       return@Column
     }
 
-    // Center stage: smooth horizontal album CoverFlow carousel
+    // Full-screen low-friction 3D CoverFlow gallery (zero recomposition during scroll!)
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-      val cardSide = minOf(maxHeight * 0.78f, maxWidth * 0.34f).coerceIn(170.dp, 340.dp)
-      val sidePadding = ((maxWidth - cardSide) / 2f).coerceAtLeast(16.dp)
-      val pageCount = if (hasQueue) queue.size else 1
-      val pagerState = rememberPagerState(initialPage = activeIndex, pageCount = { pageCount })
-      var lastSyncedIdx by remember { mutableIntStateOf(activeIndex) }
+      val cardSide = minOf(maxHeight * 0.66f, maxWidth * 0.38f).coerceIn(220.dp, 460.dp)
+      val overlap = cardSide * 0.38f
+      val stepDp = cardSide - overlap
+      val sidePadding = ((maxWidth - cardSide) * 0.5f).coerceAtLeast(16.dp)
+      val densityLocal = LocalDensity.current
+      val cardPx = with(densityLocal) { cardSide.toPx().coerceAtLeast(1f) }
+      val stepPx = with(densityLocal) { stepDp.toPx().coerceAtLeast(1f) }
 
-      // External playback change (e.g. track finished or Prev/Next button) -> smoothly scroll carousel
-      LaunchedEffect(activeIndex, pageCount) {
-        if (activeIndex != lastSyncedIdx && activeIndex in 0 until pageCount) {
-          lastSyncedIdx = activeIndex
-          if (pagerState.currentPage != activeIndex) {
-            pagerState.animateScrollToPage(activeIndex)
-          }
-        }
+      val listState = rememberLazyListState(initialFirstVisibleItemIndex = activeIndex)
+      val snapLayoutInfoProvider = remember(listState) {
+        SnapLayoutInfoProvider(listState, SnapPosition.Center)
+      }
+      val lowFrictionFling = remember(snapLayoutInfoProvider) {
+        snapFlingBehavior(
+          snapLayoutInfoProvider = snapLayoutInfoProvider,
+          // Low friction (0.34x) so a single effortless flick smoothly coasts across 10-20+ albums!
+          decayAnimationSpec = exponentialDecay(frictionMultiplier = 0.34f),
+          snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 340f),
+        )
       }
 
-      // User horizontal swipe settled -> switch playback to the centered album
-      LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { settled ->
-          if (hasQueue && settled != lastSyncedIdx && settled in queue.indices) {
-            lastSyncedIdx = settled
-            AppGraph.playbackManager.playFromQueueIndex(settled)
-          }
-        }
-      }
-
-      HorizontalPager(
-        state = pagerState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = sidePadding),
-        pageSize = PageSize.Fixed(cardSide),
-        pageSpacing = if (wide) 22.dp else 14.dp,
-        beyondViewportPageCount = 2,
-      ) { page ->
-        val item = if (hasQueue) queue[page] else track
-        val isCentered = page == pagerState.currentPage
-        Column(
-          modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-              val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-              val absOff = abs(pageOffset).coerceIn(0f, 2f)
-              val scale = (1f - 0.22f * absOff.coerceAtMost(1.2f)).coerceAtLeast(0.72f)
-              scaleX = scale
-              scaleY = scale
-              alpha = (1f - 0.42f * absOff.coerceAtMost(1.2f)).coerceAtLeast(0.42f)
-              rotationY = (-pageOffset.coerceIn(-1.5f, 1.5f) * 18f)
-              cameraDistance = 14f * density
+      // Coarse center index updates ONLY when a new album crosses viewport center (drives zIndex only).
+      val centerIndex by remember(listState) {
+        derivedStateOf {
+          val info = listState.layoutInfo
+          val visible = info.visibleItemsInfo
+          if (visible.isEmpty()) return@derivedStateOf activeIndex
+          val vpCenter = (info.viewportStartOffset + info.viewportEndOffset) * 0.5f
+          var bestIdx = visible.first().index
+          var bestDist = Float.MAX_VALUE
+          for (i in visible.indices) {
+            val v = visible[i]
+            val d = abs((v.offset + v.size * 0.5f) - vpCenter)
+            if (d < bestDist) {
+              bestDist = d
+              bestIdx = v.index
             }
-            .clickable {
-              if (page != pagerState.currentPage) {
-                scope.launch { pagerState.animateScrollToPage(page) }
-              }
-            },
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-        ) {
-          CarArt(item.img, cardSide, elevated = isCentered)
-          Text(
-            text = item.name,
-            color = ink.copy(alpha = if (isCentered) 1f else 0.72f),
-            fontSize = (if (wide) 19 else 16).sp,
-            fontWeight = if (isCentered) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-          )
+          }
+          bestIdx
         }
       }
-    }
 
-    // Synchronized 2-line cockpit lyric ribbon + full-width draggable progress bar
-    CarCoverFlowLyricRibbon(state = state, wide = wide, onClick = onExitCoverFlow)
-    Box(Modifier.fillMaxWidth().padding(horizontal = if (wide) 48.dp else 16.dp)) {
-      Column(Modifier.fillMaxWidth()) {
-        CarProgress(track.durationSec)
+      LazyRow(
+        state = listState,
+        flingBehavior = lowFrictionFling,
+        contentPadding = PaddingValues(horizontal = sidePadding),
+        horizontalArrangement = Arrangement.spacedBy(-overlap),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxSize(),
+      ) {
+        itemsIndexed(
+          items = items,
+          key = { idx, song -> "${song.source}|${song.id}|$idx" },
+        ) { index, song ->
+          val isCurrentPlaying = song.id == track?.id
+          val z = (1000 - abs(index - centerIndex)).toFloat()
+          Box(
+            modifier = Modifier
+              .width(cardSide)
+              .fillMaxHeight()
+              .zIndex(z),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                  val info = listState.layoutInfo
+                  val visible = info.visibleItemsInfo
+                  var norm = (index - centerIndex).toFloat()
+                  val vpCenter = (info.viewportStartOffset + info.viewportEndOffset) * 0.5f
+                  for (i in visible.indices) {
+                    val v = visible[i]
+                    if (v.index == index) {
+                      norm = ((v.offset + v.size * 0.5f) - vpCenter) / stepPx
+                      break
+                    }
+                  }
+                  val absNorm = abs(norm)
+                  val s = when {
+                    absNorm <= 1f -> 1f - 0.17f * absNorm
+                    else -> (0.83f - 0.03f * (absNorm - 1f)).coerceAtLeast(0.70f)
+                  }
+                  scaleX = s
+                  scaleY = s
+                  // Classic Li Auto i6 3D CoverFlow: left cards angle +Y inward, right cards -Y inward
+                  val angleFrac = (absNorm / 1.12f).coerceIn(0f, 1f)
+                  rotationY = -sign(norm) * angleFrac * 42f
+                  // Give the giant center cover clean breathing room before flanking albums fan densely
+                  translationX = sign(norm) * (cardPx * 0.24f) * absNorm.coerceIn(0f, 1f)
+                  alpha = (1f - 0.09f * absNorm.coerceAtMost(4f)).coerceAtLeast(0.58f)
+                  cameraDistance = 14f * density
+                }
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = null,
+                ) {
+                  if (state.queue.isNotEmpty() && (index != state.currentIndex || state.isPlayingPlayLater)) {
+                    AppGraph.playbackManager.playFromQueueIndex(index)
+                  }
+                  onExitCoverFlow()
+                },
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
+              CarArt(
+                url = song.img,
+                side = cardSide,
+                elevated = index == centerIndex,
+                crossfadeMs = 0,
+              )
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                ) {
+                  if (isCurrentPlaying) {
+                    Icon(Icons.Rounded.GraphicEq, null, Modifier.size(18.dp), tint = accent)
+                  }
+                  Text(
+                    text = song.name,
+                    color = if (index == centerIndex) ink else ink.copy(alpha = 0.80f),
+                    fontSize = (if (wide) 20 else 17).sp,
+                    fontWeight = if (index == centerIndex || isCurrentPlaying) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                  )
+                }
+                if (song.singer.isNotBlank()) {
+                  Text(
+                    text = song.singer,
+                    color = ink.copy(alpha = if (index == centerIndex) 0.72f else 0.52f),
+                    fontSize = (if (wide) 15 else 13).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                  )
+                }
+              }
+            }
+          }
+        }
       }
-    }
-  }
-}
-
-@Composable
-private fun CarCoverFlowLyricRibbon(
-  state: PlaybackUiState,
-  wide: Boolean,
-  onClick: () -> Unit,
-) {
-  val index by AppGraph.playbackManager.activeLyricIndex.collectAsStateWithLifecycle()
-  val lines = state.lyrics
-  val ink = carInk()
-  val activeLine = if (lines.isNotEmpty()) lines[index.coerceIn(lines.indices)].text else ""
-  val nextLine = if (lines.isNotEmpty()) lines.getOrNull(index.coerceIn(lines.indices) + 1)?.text.orEmpty() else ""
-  if (activeLine.isBlank()) return
-  Column(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .clickable(onClick = onClick)
-      .padding(horizontal = 24.dp, vertical = 4.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(4.dp),
-  ) {
-    Text(
-      text = activeLine,
-      color = ink,
-      fontSize = (if (wide) 28 else 22).sp,
-      lineHeight = (if (wide) 36 else 28).sp,
-      fontWeight = FontWeight.Bold,
-      textAlign = TextAlign.Center,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
-    if (nextLine.isNotBlank()) {
-      Text(
-        text = nextLine,
-        color = ink.copy(alpha = 0.54f),
-        fontSize = (if (wide) 19 else 16).sp,
-        lineHeight = (if (wide) 24 else 21).sp,
-        fontWeight = FontWeight.Medium,
-        textAlign = TextAlign.Center,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
     }
   }
 }

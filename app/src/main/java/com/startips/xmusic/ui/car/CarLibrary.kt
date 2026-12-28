@@ -260,7 +260,7 @@ internal fun CarTracks(tracks: List<MusicTrack>, current: String?, favorites: Se
 internal fun BrowseHeader(
   title: String,
   back: (() -> Unit)? = null,
-  leadingAction: (@Composable () -> Unit)? = null,
+  trailingAction: (@Composable () -> Unit)? = null,
   onRefresh: (() -> Unit)? = null,
   onSettings: (() -> Unit)? = null,
   hasUpdate: Boolean = false,
@@ -273,8 +273,8 @@ internal fun BrowseHeader(
     horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     if (back != null) CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = back)
-    if (leadingAction != null) leadingAction()
     CarText(title, 28, bold = true, modifier = Modifier.weight(1f))
+    if (trailingAction != null) trailingAction()
     if (onRefresh != null) {
       Box(
         Modifier
@@ -462,7 +462,7 @@ internal fun CarLibrary(
     BrowseHeader(
       title = userList?.name ?: stringResource(R.string.car_shell_library),
       back = if (userList == null) null else ({ selected = null }),
-      leadingAction = if (userList != null && tracks.isNotEmpty()) {
+      trailingAction = if (userList != null && tracks.isNotEmpty()) {
         {
           CarPill(stringResource(R.string.car_shell_all), true) {
             AppGraph.playbackManager.playTrack(tracks.first(), tracks)
@@ -478,6 +478,11 @@ internal fun CarLibrary(
       LinearProgressIndicator(Modifier.fillMaxWidth())
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        labels.forEachIndexed { i, id ->
+          CarPill(stringResource(id), category == i) { category = i; selected = null }
+        }
+      }
       if (userList == null && category != 4 && tracks.isNotEmpty()) {
         CarPill(stringResource(R.string.car_shell_all), true) {
           AppGraph.playbackManager.playTrack(tracks.first(), tracks)
@@ -485,11 +490,6 @@ internal fun CarLibrary(
       } else if (userList == null && category == 4) {
         CarPill("+ ${stringResource(R.string.car_library_import)}", true) {
           showImportDialog = true
-        }
-      }
-      Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        labels.forEachIndexed { i, id ->
-          CarPill(stringResource(id), category == i) { category = i; selected = null }
         }
       }
     }

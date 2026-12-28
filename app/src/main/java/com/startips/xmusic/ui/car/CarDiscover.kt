@@ -456,18 +456,17 @@ internal fun CarDiscover(
         }
       }
 
-      // Zone 3: Multi-platform Hot Songs (Play All on LEFT for easy driver reach)
+      // Zone 3: Multi-platform Hot Songs
       if (hotTrackPairs.isNotEmpty()) {
         item(key = "discover_hot_header") {
           Row(
             Modifier.fillMaxWidth().padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
           ) {
+            CarText(stringResource(R.string.car_discover_hot_songs), 21, bold = true, modifier = Modifier.weight(1f))
             CarPill(stringResource(R.string.car_shell_all), true) {
               player.playTrack(discover.hotTracks.first(), discover.hotTracks)
             }
-            CarText(stringResource(R.string.car_discover_hot_songs), 21, bold = true, modifier = Modifier.weight(1f))
           }
         }
         itemsIndexed(
@@ -590,12 +589,12 @@ internal fun CarOnlineDetailView(
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = onBack)
+      CarText(title, 26, bold = true, modifier = Modifier.weight(1f))
       if (tracks.isNotEmpty()) {
         CarPill(stringResource(R.string.car_shell_all), true) {
           AppGraph.playbackManager.playTrack(tracks.first(), tracks)
         }
       }
-      CarText(title, 26, bold = true, modifier = Modifier.weight(1f))
     }
     if (loading && tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (failed) {
@@ -715,11 +714,6 @@ private fun CarDailyRecommendView(
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = onBack)
-      if (tracks.isNotEmpty()) {
-        CarPill(stringResource(R.string.car_shell_all), true) {
-          AppGraph.playbackManager.playTrack(tracks.first(), tracks)
-        }
-      }
       CarText("${stringResource(R.string.car_discover_daily)} · $todayLabel", 26, bold = true, modifier = Modifier.weight(1f))
       Row(
         Modifier
@@ -734,6 +728,11 @@ private fun CarDailyRecommendView(
       ) {
         Icon(Icons.Rounded.Refresh, null, Modifier.size(22.dp), tint = ink)
         CarText(stringResource(R.string.car_discover_daily_refresh), 16, bold = true)
+      }
+      if (tracks.isNotEmpty()) {
+        CarPill(stringResource(R.string.car_shell_all), true) {
+          AppGraph.playbackManager.playTrack(tracks.first(), tracks)
+        }
       }
     }
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())

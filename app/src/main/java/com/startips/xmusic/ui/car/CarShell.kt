@@ -143,7 +143,7 @@ internal fun CarShell(
             }
           }
           val miniBarShape = RoundedCornerShape(if (wide) 38.dp else 30.dp)
-          Box(
+          if (!(now && focus && !compact)) Box(
             Modifier.fillMaxWidth().height(if (wide) 104.dp else 84.dp)
               .then(
                 if (now) Modifier
@@ -377,11 +377,12 @@ internal fun CarArt(
   side: Dp,
   elevated: Boolean = false,
   modifier: Modifier = Modifier.size(side),
+  crossfadeMs: Int = 120,
 ) {
   val context = LocalContext.current
   val px = with(LocalDensity.current) { side.roundToPx().coerceIn(96, 640) }
   val hasUrl = !url.isNullOrBlank()
-  val request = remember(url, px) {
+  val request = remember(url, px, crossfadeMs) {
     if (!hasUrl) null
     else {
       ImageRequest.Builder(context)
@@ -389,7 +390,7 @@ internal fun CarArt(
         .size(px)
         .allowRgb565(true)
         .allowHardware(true)
-        .crossfade(120)
+        .crossfade(crossfadeMs)
         .build()
     }
   }

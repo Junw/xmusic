@@ -118,12 +118,12 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
         horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp) { openedArtist = null }
+        CarText(artist.name, 26, bold = true, modifier = Modifier.weight(1f))
         if (artist.tracks.isNotEmpty()) {
           CarPill(stringResource(R.string.car_shell_all), true) {
             AppGraph.playbackManager.playTrack(artist.tracks.first(), artist.tracks)
           }
         }
-        CarText(artist.name, 26, bold = true, modifier = Modifier.weight(1f))
       }
       CarTracks(artist.tracks, state.currentTrack?.id, favorites)
     }
@@ -140,14 +140,14 @@ internal fun CarSearchPanel(state: PlaybackUiState, favorites: Set<String>, clos
         horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp) { openedAlbum = null }
+        Column(Modifier.weight(1f)) {
+          CarText(album.name, 24, bold = true)
+          if (album.artist.isNotBlank()) CarText(album.artist, 15, muted = true)
+        }
         if (album.tracks.isNotEmpty()) {
           CarPill(stringResource(R.string.car_shell_all), true) {
             AppGraph.playbackManager.playTrack(album.tracks.first(), album.tracks)
           }
-        }
-        Column(Modifier.weight(1f)) {
-          CarText(album.name, 24, bold = true)
-          if (album.artist.isNotBlank()) CarText(album.artist, 15, muted = true)
         }
       }
       CarTracks(album.tracks, state.currentTrack?.id, favorites)
