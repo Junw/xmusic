@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,7 +33,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -61,6 +61,7 @@ import com.startips.xmusic.playback.PlaybackUiState
 import com.startips.xmusic.ui.dialog.QualitySwitchSheet
 import com.startips.xmusic.ui.dialog.resolveDetailedFormatSummary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 
 private val ART_PLACEHOLDER_BRUSH = Brush.linearGradient(
@@ -81,14 +82,16 @@ internal fun CarShell(
   hasUpdate: Boolean = false,
   onSettings: () -> Unit,
 ) {
+  // Decouple rail visual selection (`tab`) from heavy page swap (`contentTab`) by ~100ms
+  // so the liquid glass droplet glides uninterrupted at 60fps before mounting the new tab,
+  // while keeping ONLY ONE active screen in the Compose tree at any time (0 background bloat).
   var tab by rememberSaveable { mutableStateOf(CarTab.Now) }
+  var contentTab by rememberSaveable { mutableStateOf(CarTab.Now) }
   var queue by rememberSaveable { mutableStateOf(false) }
   var focus by rememberSaveable { mutableStateOf(false) }
   var showQuality by remember(state.currentTrack?.id) { mutableStateOf(false) }
-  // Bitmask of mounted tabs + pre-warmed CoverFlow stage so switching tabs or entering/exiting
-  // CoverFlow never tears down or scratch-composes heavy UI trees during animations (<0.3ms switch!).
-  var visitedMask by remember { mutableIntStateOf(1 shl tab.ordinal) }
-  var coverFlowMounted by remember { mutableStateOf(focus) }
+  val holder = rememberSaveableStateHolder()
+  val shellScope = rememberCoroutineScope()
 
   val reduced = PowerSaveMonitor.rememberPowerSaveMode() || !settings.dynamicBg
   val ink = carInk()
@@ -99,27 +102,30 @@ internal fun CarShell(
   }
   val backdrop = remember(dark, targetPalette) { CarBackdrop(dark, targetPalette) }
 
-  // Staggered background pre-warm after cold start so first-ever click on CoverFlow / Discover / Library
-  // is already 100% composed in memory with zero main-thread frame drop.
+  LaunchedEffect(tab) {
+    if (contentTab != tab) {
+      if (!reduced) delay(105L)
+      contentTab = tab
+    }
+  }
+
   LaunchedEffect(Unit) {
-    delay(1_100L)
-    coverFlowMounted = true
-    delay(800L)
-    visitedMask = visitedMask or (1 shl CarTab.Discover.ordinal)
-    delay(800L)
-    visitedMask = visitedMask or (1 shl CarTab.Library.ordinal)
-    delay(1_200L)
+    delay(3_500L)
     AppGraph.playlistAutoRefreshManager.runDailyFirstOpenOnlineSync()
   }
 
   fun select(next: CarTab) {
-    visitedMask = visitedMask or (1 shl next.ordinal)
     tab = next
     focus = false
   }
-  fun toggleCoverFlow(open: Boolean) {
-    if (open) coverFlowMounted = true
-    focus = open
+  fun selectFromCoverFlow(index: Int, shouldSwitch: Boolean) {
+    focus = false
+    if (shouldSwitch) {
+      shellScope.launch {
+        withFrameNanos { }
+        AppGraph.playbackManager.playFromQueueIndex(index)
+      }
+    }
   }
 
   BackHandler(enabled = focus || tab != CarTab.Now || queue) {
@@ -162,142 +168,142 @@ internal fun CarShell(
       val barHeight = if (wide) 104.dp else 84.dp
       val bodyWidth = (width - space * 3 - 82.dp).coerceAtLeast(320.dp)
       val bodyHeight = (height - space * 2 - barHeight - 10.dp).coerceAtLeast(200.dp)
-      val showCoverFlow = tab == CarTab.Now && focus && !compact
+      val showCoverFlow = contentTab == CarTab.Now && focus && !compact
 
-      // Root Keep-Alive Stack: Layer 0 = Split/Rail Cockpit, Layer 1 = Full-Screen Li i6 CoverFlow.
-      // Toggling CoverFlow never unmounts or resizes Layer 0 (0ms switch, 0 layout thrashing!).
-      CarKeepAliveStack(
-        activeIndex = if (showCoverFlow && coverFlowMounted) 1 else 0,
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space),
-      ) {
-        Row(
-          Modifier.fillMaxSize(),
-          horizontalArrangement = Arrangement.spacedBy(space),
-        ) {
-          CarRail(tab, railMaxHeight, reduced, dark, ::select, hasUpdate = hasUpdate)
-          Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val now = tab == CarTab.Now
-            val fraction = if (wide) .44f else .51f
-            val mountedTabs = remember(visitedMask) {
-              CarTab.entries.filter { (visitedMask and (1 shl it.ordinal)) != 0 }
-            }
-            val activeTabIdx = mountedTabs.indexOf(tab).coerceAtLeast(0)
+      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space)) {
+        if (showCoverFlow) {
+          CarCoverFlowStage(
+            state = state,
+            settings = settings,
+            wide = wide,
+            stageWidth = (width - space * 2).coerceAtLeast(400.dp),
+            stageHeight = (height - space * 2).coerceAtLeast(280.dp),
+            modifier = Modifier.fillMaxSize(),
+            onOpenQuality = { showQuality = true },
+            onSelectAlbum = ::selectFromCoverFlow,
+            onExitCoverFlow = { focus = false },
+            onLibrary = { select(CarTab.Library) },
+            onDiscover = { select(CarTab.Discover) },
+          )
+        } else {
+          Row(
+            Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(space),
+          ) {
+            CarRail(tab, railMaxHeight, reduced, dark, ::select, hasUpdate = hasUpdate)
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              val now = contentTab == CarTab.Now
+              val fraction = if (wide) .44f else .51f
+              val body = Modifier.weight(1f).fillMaxWidth()
 
-            CarKeepAliveStack(
-              activeIndex = activeTabIdx,
-              modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-              mountedTabs.forEach { mounted ->
-                key(mounted) {
-                  val isTabActive = (tab == mounted) && !showCoverFlow
-                  when (mounted) {
-                    CarTab.Now -> CarNowPlaying(
-                      state = state,
-                      favorites = favorites,
-                      settings = settings,
-                      modifier = Modifier.fillMaxSize(),
-                      bodyWidth = bodyWidth,
-                      bodyHeight = bodyHeight,
-                      fraction = fraction,
-                      wide = wide,
-                      compact = compact,
-                      isActive = isTabActive,
-                      queue = queue,
-                      onQueue = { queue = it },
-                      onOpenCoverFlow = { toggleCoverFlow(true) },
-                      onOpenQuality = { showQuality = true },
-                      onLibrary = { select(CarTab.Library) },
-                      onDiscover = { select(CarTab.Discover) },
-                    )
-                    CarTab.Discover -> CarDiscover(
-                      state = state,
-                      favorites = favorites,
-                      isActive = isTabActive,
-                      modifier = Modifier.fillMaxSize(),
-                      onSettings = onSettings,
-                    )
-                    CarTab.Library -> CarLibrary(
-                      state = state,
-                      favorites = favorites,
-                      isActive = isTabActive,
-                      modifier = Modifier.fillMaxSize(),
-                      hasUpdate = hasUpdate,
-                      onSettings = onSettings,
-                    )
-                  }
+              holder.SaveableStateProvider(contentTab.name) {
+                when (contentTab) {
+                  CarTab.Now -> CarNowPlaying(
+                    state = state,
+                    favorites = favorites,
+                    settings = settings,
+                    modifier = body,
+                    bodyWidth = bodyWidth,
+                    bodyHeight = bodyHeight,
+                    fraction = fraction,
+                    wide = wide,
+                    compact = compact,
+                    isActive = true,
+                    queue = queue,
+                    onQueue = { queue = it },
+                    onOpenCoverFlow = { focus = true },
+                    onOpenQuality = { showQuality = true },
+                    onLibrary = { select(CarTab.Library) },
+                    onDiscover = { select(CarTab.Discover) },
+                  )
+                  CarTab.Discover -> CarDiscover(
+                    state = state,
+                    favorites = favorites,
+                    isActive = true,
+                    modifier = body,
+                    onSettings = onSettings,
+                  )
+                  CarTab.Library -> CarLibrary(
+                    state = state,
+                    favorites = favorites,
+                    isActive = true,
+                    modifier = body,
+                    hasUpdate = hasUpdate,
+                    onSettings = onSettings,
+                  )
                 }
               }
-            }
 
-            val miniBarShape = RoundedCornerShape(if (wide) 38.dp else 30.dp)
-            Box(
-              Modifier.fillMaxWidth().height(barHeight)
-                .then(
-                  if (now) Modifier
-                  else Modifier
-                    .clip(miniBarShape)
-                    .background(ink.copy(if (dark) .095f else .065f))
-                    .border(BorderStroke(1.dp, ink.copy(if (dark) .14f else .10f)), miniBarShape)
-                    .padding(horizontal = if (wide) 18.dp else 12.dp),
-                ),
-            ) {
-              Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                CarTransport(
-                  state = state,
-                  favorite = state.currentTrack?.id in favorites,
-                  wide = wide,
-                  compact = compact,
-                  inMiniBar = !now,
-                  modifier = if (now) Modifier.fillMaxWidth(fraction) else Modifier.weight(0.47f),
-                  onStart = { select(CarTab.Library) },
-                )
-                if (compact && now) {
-                  Spacer(Modifier.weight(1f))
-                  CarAction(
-                    if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    R.string.car_shell_favorite, 66.dp, liked = state.currentTrack?.id in favorites,
-                    enabled = state.currentTrack != null,
-                  ) { AppGraph.playbackManager.toggleCurrentFavorite() }
-                  CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 66.dp) { queue = !queue }
-                } else if (!now) {
-                  Box(
-                    Modifier
-                      .padding(horizontal = if (wide) 12.dp else 8.dp)
-                      .width(1.dp)
-                      .height(if (wide) 48.dp else 38.dp)
-                      .background(ink.copy(if (dark) .14f else .10f)),
+              val miniBarShape = RoundedCornerShape(if (wide) 38.dp else 30.dp)
+              Box(
+                Modifier.fillMaxWidth().height(barHeight)
+                  .then(
+                    if (now) Modifier
+                    else Modifier
+                      .clip(miniBarShape)
+                      .background(ink.copy(if (dark) .095f else .065f))
+                      .border(BorderStroke(1.dp, ink.copy(if (dark) .14f else .10f)), miniBarShape)
+                      .padding(horizontal = if (wide) 18.dp else 12.dp),
+                  ),
+              ) {
+                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                  CarTransport(
+                    state = state,
+                    favorite = state.currentTrack?.id in favorites,
+                    wide = wide,
+                    compact = compact,
+                    inMiniBar = !now,
+                    modifier = if (now) Modifier.fillMaxWidth(fraction) else Modifier.weight(0.47f),
+                    onStart = { select(CarTab.Library) },
                   )
-                  val track = state.currentTrack
-                  Row(
-                    Modifier.weight(0.53f).fillMaxHeight(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp),
-                  ) {
-                    Box(Modifier.clickable { select(CarTab.Now) }) {
-                      CarArt(track?.img, if (wide) 62.dp else 50.dp)
-                    }
-                    if (track != null) {
-                      CarMiniBarTrackWithSeek(
-                        track = track,
-                        wide = wide,
-                        modifier = Modifier.weight(1f),
-                        onOpenNow = { select(CarTab.Now) },
-                      )
-                    } else {
-                      Box(
-                        Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) },
-                        contentAlignment = Alignment.CenterStart,
-                      ) {
-                        CarText(stringResource(R.string.car_shell_unavailable), if (wide) 18 else 16, bold = true)
-                      }
-                    }
+                  if (compact && now) {
+                    Spacer(Modifier.weight(1f))
                     CarAction(
-                      Icons.AutoMirrored.Rounded.QueueMusic,
-                      R.string.car_shell_queue,
-                      if (wide) 64.dp else 54.dp,
+                      if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                      R.string.car_shell_favorite, 66.dp, liked = state.currentTrack?.id in favorites,
+                      enabled = state.currentTrack != null,
+                    ) { AppGraph.playbackManager.toggleCurrentFavorite() }
+                    CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 66.dp) { queue = !queue }
+                  } else if (!now) {
+                    Box(
+                      Modifier
+                        .padding(horizontal = if (wide) 12.dp else 8.dp)
+                        .width(1.dp)
+                        .height(if (wide) 48.dp else 38.dp)
+                        .background(ink.copy(if (dark) .14f else .10f)),
+                    )
+                    val track = state.currentTrack
+                    Row(
+                      Modifier.weight(0.53f).fillMaxHeight(),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp),
                     ) {
-                      queue = true
-                      select(CarTab.Now)
+                      Box(Modifier.clickable { select(CarTab.Now) }) {
+                        CarArt(track?.img, if (wide) 62.dp else 50.dp)
+                      }
+                      if (track != null) {
+                        CarMiniBarTrackWithSeek(
+                          track = track,
+                          wide = wide,
+                          modifier = Modifier.weight(1f),
+                          onOpenNow = { select(CarTab.Now) },
+                        )
+                      } else {
+                        Box(
+                          Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) },
+                          contentAlignment = Alignment.CenterStart,
+                        ) {
+                          CarText(stringResource(R.string.car_shell_unavailable), if (wide) 18 else 16, bold = true)
+                        }
+                      }
+                      CarAction(
+                        Icons.AutoMirrored.Rounded.QueueMusic,
+                        R.string.car_shell_queue,
+                        if (wide) 64.dp else 54.dp,
+                      ) {
+                        queue = true
+                        select(CarTab.Now)
+                      }
                     }
                   }
                 }
@@ -305,46 +311,6 @@ internal fun CarShell(
             }
           }
         }
-
-        if (coverFlowMounted) {
-          CarCoverFlowStage(
-            state = state,
-            settings = settings,
-            wide = wide,
-            stageWidth = (width - space * 2).coerceAtLeast(400.dp),
-            stageHeight = (height - space * 2).coerceAtLeast(280.dp),
-            isVisible = showCoverFlow,
-            modifier = Modifier.fillMaxSize(),
-            onOpenQuality = { showQuality = true },
-            onExitCoverFlow = { toggleCoverFlow(false) },
-            onLibrary = { select(CarTab.Library) },
-            onDiscover = { select(CarTab.Discover) },
-          )
-        }
-      }
-    }
-  }
-}
-
-/**
- * Zero-teardown Keep-Alive container:
- * Measures all mounted children with identical fixed constraints (so clean inactive subtrees hit
- * Compose's 0.005ms LayoutNode measure cache without invalidating LazyList states), and places
- * ONLY [activeIndex] — unplaced children incur 0 GPU draw calls and 0 pointer hit-testing!
- */
-@Composable
-private fun CarKeepAliveStack(
-  activeIndex: Int,
-  modifier: Modifier = Modifier,
-  content: @Composable () -> Unit,
-) {
-  Layout(content = content, modifier = modifier) { measurables, constraints ->
-    val fixed = constraints.copy(minWidth = constraints.maxWidth, minHeight = constraints.maxHeight)
-    val placeables = Array(measurables.size) { i -> measurables[i].measure(fixed) }
-    val safeIdx = activeIndex.coerceIn(0, (placeables.size - 1).coerceAtLeast(0))
-    layout(constraints.maxWidth, constraints.maxHeight) {
-      if (placeables.isNotEmpty()) {
-        placeables[safeIdx].placeRelative(0, 0)
       }
     }
   }

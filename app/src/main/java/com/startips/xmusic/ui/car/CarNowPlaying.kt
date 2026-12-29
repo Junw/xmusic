@@ -35,7 +35,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,7 +56,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
@@ -72,14 +70,11 @@ import com.startips.xmusic.playback.PlaybackProgressState
 import com.startips.xmusic.playback.PlaybackUiState
 import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
 import com.startips.xmusic.ui.dialog.resolveSimpleQualityBadge
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.sign
 
 private const val VERTICAL_PAGER_ORIGIN = Int.MAX_VALUE / 2
-private const val COVERFLOW_DECODE_PX = 256
+private const val COVERFLOW_DECODE_PX = 240
 private val COVERFLOW_CARD_SHAPE = RoundedCornerShape(12)
 private val COVERFLOW_FALLBACK_BRUSH = Brush.linearGradient(
   listOf(Color(0xFF3E788A), Color(0xFF2B4566), Color(0xFF3C3054)),
@@ -234,13 +229,12 @@ private fun computeCoverFlowNorm(
   return (index - fallbackCenter).toFloat()
 }
 
-// Li Auto i6 full-screen 3D CoverFlow album stage — Ultra-optimized for Snapdragon 8295:
-// 1. Hosted in CarShell's root Keep-Alive stack: entering/exiting CoverFlow takes <0.3ms (0 teardown)
-// 2. Opaque physical vinyl sleeves (zero alpha<1 saveLayerAlpha offscreen FBO allocations!)
-// 3. Zero mid-fling layout/text-shaping thrashing: fixed widths & font metrics, pure GPU scale/alpha
-// 4. 3-state zIndex (-1 / 0 / +1): 85% fewer mid-fling recompositions
-// 5. 256px RGB_565 hardware textures (128KB/cover) + background Coil RAM prefetch of +-14 covers
-// 6. Tap-to-play exits to already-warm large lyrics on frame 1, firing ExoPlayer switch on frame 2!
+// Li Auto i6 full-screen 3D CoverFlow album stage — Pure RenderNode-Matrix Pipeline:
+// - ZERO drawWithContent scroll reads (AsyncImage DisplayLists are recorded ONCE, never re-recorded!)
+// - ZERO saveLayerAlpha offscreen FBOs (opaque physical sleeves + 1-rect hardware alpha dimmer)
+// - ZERO mid-fling layout/text-shaping thrashing (fixed widths & font metrics, pure GPU scale/alpha)
+// - ZERO background 27-image enqueue upload storm
+// - Tap exits CoverFlow on Frame 1, firing ExoPlayer switch on Frame 2 via CarShell scope
 @Composable
 internal fun CarCoverFlowStage(
   state: PlaybackUiState,
@@ -248,15 +242,13 @@ internal fun CarCoverFlowStage(
   wide: Boolean,
   stageWidth: Dp,
   stageHeight: Dp,
-  isVisible: Boolean,
   modifier: Modifier,
   onOpenQuality: () -> Unit,
+  onSelectAlbum: (index: Int, shouldSwitch: Boolean) -> Unit,
   onExitCoverFlow: () -> Unit,
   onLibrary: () -> Unit,
   onDiscover: () -> Unit,
 ) {
-  val context = LocalContext.current
-  val scope = rememberCoroutineScope()
   val track = state.currentTrack
   val ink = carInk()
   val accent = LocalCarAccent.current
@@ -269,26 +261,6 @@ internal fun CarCoverFlowStage(
       byId in items.indices -> byId
       state.currentIndex in items.indices -> state.currentIndex
       else -> 0
-    }
-  }
-
-  // Background Coil RAM cache pre-warm of nearby covers at 256px RGB_565 so fast flings hit 0ms decode!
-  LaunchedEffect(items, activeIndex) {
-    if (items.isEmpty()) return@LaunchedEffect
-    withContext(Dispatchers.IO) {
-      val loader = SingletonImageLoader.get(context)
-      val start = (activeIndex - 10).coerceAtLeast(0)
-      val end = (activeIndex + 16).coerceAtMost(items.lastIndex)
-      for (i in start..end) {
-        val url = items[i].img?.takeIf { it.isNotBlank() } ?: continue
-        val req = ImageRequest.Builder(context)
-          .data(url)
-          .size(COVERFLOW_DECODE_PX)
-          .allowRgb565(true)
-          .allowHardware(true)
-          .build()
-        loader.enqueue(req)
-      }
     }
   }
 
@@ -355,9 +327,8 @@ internal fun CarCoverFlowStage(
     val stepPx = with(densityLocal) { stepDp.toPx().coerceAtLeast(1f) }
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = activeIndex)
-    // Whenever user enters CoverFlow, snap cleanly to the currently playing album.
-    LaunchedEffect(isVisible, items.size) {
-      if (isVisible && activeIndex in items.indices) {
+    LaunchedEffect(items.size, activeIndex) {
+      if (activeIndex in items.indices && !listState.isScrollInProgress) {
         listState.scrollToItem(activeIndex, 0)
       }
     }
@@ -405,20 +376,9 @@ internal fun CarCoverFlowStage(
         key = { idx, song -> "${song.source}|${song.id}|$idx" },
       ) { index, song ->
         val isCurrentPlaying = song.id == track?.id
-        // 3-bucket side (-1 / 0 / +1): outer cards NEVER recompose as centerIndex moves across neighbors!
-        val sideBucket by remember(index, listState) {
-          derivedStateOf {
-            val c = centerIndex
-            when {
-              index == c -> 0
-              index < c -> -1
-              else -> 1
-            }
-          }
-        }
-        val z = when (sideBucket) {
-          0 -> 20_000f
-          -1 -> index.toFloat()
+        val z = when {
+          index == centerIndex -> 20_000f
+          index < centerIndex -> index.toFloat()
           else -> (10_000 - index).toFloat()
         }
 
@@ -435,7 +395,6 @@ internal fun CarCoverFlowStage(
               .graphicsLayer {
                 val norm = computeCoverFlowNorm(listState, index, centerIndex, stepPx)
                 val absNorm = abs(norm)
-                // Pure translationX matrix update (alpha stays 1.0f -> ZERO saveLayerAlpha FBOs!)
                 translationX = sign(norm) * (cardPx * 0.27f) * absNorm.coerceIn(0f, 1f)
               }
               .clickable(
@@ -444,20 +403,12 @@ internal fun CarCoverFlowStage(
               ) {
                 val shouldSwitch = state.queue.isNotEmpty() &&
                   (index != state.currentIndex || state.isPlayingPlayLater)
-                // Exit CoverFlow to already-warm large lyrics on Frame 1 (<0.3ms!),
-                // then start ExoPlayer switch on Frame 2 so UI transition never drops a frame.
-                onExitCoverFlow()
-                if (shouldSwitch) {
-                  scope.launch {
-                    withFrameNanos { }
-                    AppGraph.playbackManager.playFromQueueIndex(index)
-                  }
-                }
+                onSelectAlbum(index, shouldSwitch)
               },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
           ) {
-            // Opaque 3D CoverFlow sleeve with studio-light depth shading (0 offscreen FBOs!)
+            // Opaque 3D CoverFlow sleeve: AsyncImage DisplayList recorded ONCE, never re-drawn!
             Box(
               modifier = Modifier
                 .size(cardSide)
@@ -474,17 +425,19 @@ internal fun CarCoverFlowStage(
                   rotationY = -sign(norm) * angleFrac * 46f
                   cameraDistance = 12f * density
                 }
-                .clip(COVERFLOW_CARD_SHAPE)
-                .drawWithContent {
-                  drawContent()
-                  val norm = computeCoverFlowNorm(listState, index, centerIndex, stepPx)
-                  val dim = (abs(norm) * 0.14f).coerceIn(0f, 0.44f)
-                  if (dim > 0.01f) {
-                    drawRect(Color.Black.copy(alpha = dim))
-                  }
-                },
+                .clip(COVERFLOW_CARD_SHAPE),
             ) {
               CoverFlowAlbumThumb(url = song.img)
+              // Single-rect hardware alpha dimmer (0 offscreen FBOs, 0 AsyncImage invalidation!)
+              Spacer(
+                Modifier
+                  .matchParentSize()
+                  .graphicsLayer {
+                    val norm = computeCoverFlowNorm(listState, index, centerIndex, stepPx)
+                    alpha = (abs(norm) * 0.14f).coerceIn(0f, 0.42f)
+                  }
+                  .background(Color.Black),
+              )
             }
 
             // Static-layout horizontal title/artist: scaled & alpha-modulated purely in GPU without FBOs
