@@ -114,21 +114,21 @@ internal fun CarNowPlaying(
 
   val leftColWidth = if (compact) bodyWidth else (bodyWidth * fraction)
   val side = if (compact) {
-    minOf((leftColWidth - 20.dp) * .88f, bodyHeight - 132.dp).coerceIn(80.dp, 360.dp)
+    minOf((leftColWidth - 20.dp) * .84f, bodyHeight - 132.dp).coerceIn(80.dp, 320.dp)
   } else {
     minOf(
-      (leftColWidth - 16.dp) * 0.92f,
-      bodyHeight - if (wide) 222.dp else 188.dp,
-    ).coerceIn(140.dp, 460.dp)
+      (leftColWidth - 20.dp) * 0.66f,
+      bodyHeight - if (wide) 248.dp else 212.dp,
+    ).coerceIn(140.dp, 340.dp)
   }
-  val rightColHeight = (bodyHeight - 62.dp).coerceAtLeast(180.dp)
+  val rightColHeight = (bodyHeight - 56.dp).coerceAtLeast(180.dp)
 
   Row(modifier) {
     Column(
       Modifier
         .fillMaxWidth(if (compact) 1f else fraction)
         .fillMaxHeight()
-        .padding(horizontal = 10.dp),
+        .padding(horizontal = 8.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp, Alignment.CenterVertically),
     ) {
@@ -140,19 +140,19 @@ internal fun CarNowPlaying(
         onPrev = { AppGraph.playbackManager.playPrevious() },
       )
       Row(
-        Modifier.widthIn(max = (side + 48.dp)).fillMaxWidth(),
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Column(Modifier.weight(1f)) {
-          CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 30 else 22, bold = true)
+          CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 24 else 20, bold = true)
           val subtitle = when {
             state.errorMessage != null -> state.errorMessage
             state.isLoadingUrl || state.isBuffering -> stringResource(R.string.car_shell_loading)
             track != null -> track.singer
             else -> stringResource(R.string.car_shell_start)
           }
-          CarText(subtitle, if (wide) 19 else 16, muted = true)
+          CarText(subtitle, if (wide) 16 else 14, muted = true)
         }
         if (track != null) {
           val source = if (track.isLocal) "local" else state.resolvedSource ?: track.source
@@ -162,7 +162,7 @@ internal fun CarNowPlaying(
         }
       }
       if (track != null) {
-        Column(Modifier.widthIn(max = (side + 48.dp)).fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
           CarProgress(track.durationSec)
         }
       } else if (compact) {
@@ -178,7 +178,7 @@ internal fun CarNowPlaying(
           wide = wide,
           compact = false,
           inMiniBar = false,
-          modifier = Modifier.widthIn(max = (side + 48.dp)).fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
           onStart = onLibrary,
         )
       }
@@ -186,7 +186,7 @@ internal fun CarNowPlaying(
     if (compact) return@Row
     Column(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp)) {
       Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().height(52.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -196,16 +196,17 @@ internal fun CarNowPlaying(
         }
         Row(
           Modifier
+            .widthIn(min = 132.dp)
+            .height(52.dp)
             .clip(CircleShape)
             .background(ink.copy(.10f))
             .border(BorderStroke(1.dp, ink.copy(.14f)), CircleShape)
             .clickable(onClick = onOpenCoverFlow)
-            .heightIn(min = 52.dp)
             .padding(horizontal = 18.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
-          Icon(Icons.Rounded.ViewCarousel, null, Modifier.size(24.dp), tint = ink)
+          Icon(Icons.Rounded.ViewCarousel, null, Modifier.size(22.dp), tint = ink)
           CarText(stringResource(R.string.car_shell_coverflow), 16, bold = true)
         }
       }
@@ -288,13 +289,13 @@ internal fun CarCoverFlowStage(
     }
   }
 
-  Column(modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+  Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Row(
-      Modifier.fillMaxWidth().height(54.dp),
+      Modifier.fillMaxWidth().height(52.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Column(Modifier.weight(1f)) {
+      Column(Modifier.weight(1f).padding(start = 10.dp)) {
         CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 22 else 19, bold = true)
         val sub = when {
           state.errorMessage != null -> state.errorMessage
@@ -312,16 +313,17 @@ internal fun CarCoverFlowStage(
       }
       Row(
         Modifier
+          .widthIn(min = 132.dp)
+          .height(52.dp)
           .clip(CircleShape)
-          .background(ink.copy(.14f))
-          .border(BorderStroke(1.dp, ink.copy(.20f)), CircleShape)
+          .background(ink.copy(.10f))
+          .border(BorderStroke(1.dp, ink.copy(.14f)), CircleShape)
           .clickable(onClick = onExitCoverFlow)
-          .heightIn(min = 52.dp)
           .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
       ) {
-        Icon(Icons.Rounded.FullscreenExit, null, Modifier.size(24.dp), tint = ink)
+        Icon(Icons.Rounded.FullscreenExit, null, Modifier.size(22.dp), tint = ink)
         CarText(stringResource(R.string.car_shell_exit_coverflow), 16, bold = true)
       }
     }
@@ -362,8 +364,8 @@ internal fun CarCoverFlowStage(
     val lowFrictionFling = remember(snapLayoutInfoProvider) {
       snapFlingBehavior(
         snapLayoutInfoProvider = snapLayoutInfoProvider,
-        decayAnimationSpec = exponentialDecay(frictionMultiplier = 0.28f),
-        snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 320f),
+        decayAnimationSpec = exponentialDecay(frictionMultiplier = 0.62f),
+        snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 260f),
       )
     }
 
@@ -446,7 +448,7 @@ internal fun CarCoverFlowStage(
                   scaleX = s
                   scaleY = s
                   val angleFrac = (absNorm / 0.92f).coerceIn(0f, 1f)
-                  rotationY = -sign(norm) * angleFrac * 46f
+                  rotationY = -sign(norm) * angleFrac * 40f
                   cameraDistance = 12f * density
                 }
                 .clip(COVERFLOW_CARD_SHAPE),
@@ -612,11 +614,11 @@ private fun CarProgress(fallbackDuration: Double) {
   val thumbRadius by animateDpAsState(if (dragging) 10.dp else 7.dp, label = "car_seek_thumb")
   val ink = carInk()
 
-  Spacer(Modifier.height(6.dp))
+  Spacer(Modifier.height(2.dp))
   Box(
     modifier = Modifier
       .fillMaxWidth()
-      .height(40.dp)
+      .height(36.dp)
       .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1).toFloat() }
       .pointerInput(fallbackDuration) {
         detectTapGestures { offset ->

@@ -54,6 +54,7 @@ import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.interleaveUniquePlaylists
 import com.startips.xmusic.data.car.interleaveUniqueTracks
 import com.startips.xmusic.data.car.pickDiverseBoards
+import com.startips.xmusic.data.car.pickRandomFeaturedPlaylists
 import com.startips.xmusic.data.car.withCarSearchPermit
 import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
@@ -123,6 +124,7 @@ internal fun CarDiscover(
   var detailTitle by rememberSaveable { mutableStateOf("") }
   var detailIsChart by rememberSaveable { mutableStateOf(false) }
   var retry by remember { mutableIntStateOf(0) }
+  var playlistShuffleSeed by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
   var discover by remember(activeSources, retry) { mutableStateOf(MultiDiscoverState()) }
   var loadingMorePlaylists by remember(activeSources, retry) { mutableStateOf(false) }
@@ -392,10 +394,17 @@ internal fun CarDiscover(
 
     BrowseHeader(
       title = stringResource(R.string.car_shell_discover),
-      onRefresh = { retry++ },
+      onRefresh = {
+        playlistShuffleSeed = System.currentTimeMillis()
+        retry++
+      },
       search = { searching = true },
     )
 
+    val featuredPlaylists = remember(discover.playlists, playlistShuffleSeed) {
+      pickRandomFeaturedPlaylists(discover.playlists, playlistShuffleSeed, limit = 20)
+    }
+    val featuredColumns = remember(featuredPlaylists) { featuredPlaylists.chunked(2) }
     val hotTrackPairs = remember(discover.hotTracks) { discover.hotTracks.chunked(2) }
     LazyColumn(
       modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -413,7 +422,7 @@ internal fun CarDiscover(
         }
       }
 
-      if (discover.loading && discover.playlists.isEmpty()) {
+      if (discover.loading && discover.playlists.isEmpty() && discover.boards.isEmpty()) {
         item(key = "discover_loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
       }
       if (discover.failed) {
@@ -422,89 +431,10 @@ internal fun CarDiscover(
         }
       }
 
-      // Zone 2: Multi-platform Hot Playlists (with horizontal Load More + View All grid)
-      if (discover.playlists.isNotEmpty()) {
-        item(key = "discover_playlists") {
-          Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-              CarText(stringResource(R.string.car_shell_featured), 21, bold = true, modifier = Modifier.weight(1f))
-              CarPill(stringResource(R.string.car_discover_view_all), false) { showAllPlaylists = true }
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-              items(discover.playlists, key = { "${it.source}|${it.id}" }) { entry ->
-                PlaylistCard(entry, Modifier.width(152.dp)) {
-                  detailTitle = entry.name
-                  detailSource = entry.source
-                  detailId = entry.id
-                  detailIsChart = false
-                }
-              }
-              if (discover.hasMorePlaylists) {
-                item(key = "load_more_playlists") {
-                  Column(
-                    Modifier
-                      .width(132.dp)
-                      .height(152.dp)
-                      .clip(MORE_CARD_SHAPE)
-                      .background(ink.copy(if (dark) .09f else .07f))
-                      .border(BorderStroke(1.dp, ink.copy(.12f)), MORE_CARD_SHAPE)
-                      .clickable(enabled = !loadingMorePlaylists, onClick = ::loadNextPlaylistPage),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                  ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(34.dp))
-                    CarText(
-                      stringResource(if (loadingMorePlaylists) R.string.car_shell_loading else R.string.car_shell_load_more),
-                      15,
-                      muted = true,
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Zone 3: Multi-platform Hot Songs
-      if (hotTrackPairs.isNotEmpty()) {
-        item(key = "discover_hot_header") {
-          Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            CarText(stringResource(R.string.car_discover_hot_songs), 21, bold = true, modifier = Modifier.weight(1f))
-            CarPill(stringResource(R.string.car_shell_all), true) {
-              player.playTrack(discover.hotTracks.first(), discover.hotTracks)
-            }
-          }
-        }
-        itemsIndexed(
-          items = hotTrackPairs,
-          key = { _, pair -> "hot_" + pair.joinToString("|") { "${it.source}:${it.id}" } },
-        ) { rowIdx, pair ->
-          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            pair.forEachIndexed { colIdx, song ->
-              Box(Modifier.weight(1f)) {
-                CarTrackRow(
-                  track = song,
-                  playing = song.id == state.currentTrack?.id,
-                  favorite = song.id in favorites,
-                  rank = rowIdx * 2 + colIdx + 1,
-                ) {
-                  player.playTrack(song, discover.hotTracks)
-                }
-              }
-            }
-            if (pair.size == 1) Spacer(Modifier.weight(1f))
-          }
-        }
-      }
-
-      // Zone 4: Curated Multi-platform Charts (Adaptive light/dark glass gradient cards)
+      // Zone 2: Curated Multi-platform Charts (right below Discover shortcuts, above Featured Playlists)
       if (discover.boards.isNotEmpty()) {
         item(key = "discover_boards") {
-          Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             CarText(stringResource(R.string.car_shell_charts), 21, bold = true)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
               items(discover.boards.size, key = { idx ->
@@ -536,6 +466,105 @@ internal fun CarDiscover(
                 }
               }
             }
+          }
+        }
+      }
+
+      // Zone 3: Multi-platform Featured Playlists — 2 rows, randomized each session / shuffle
+      if (featuredColumns.isNotEmpty()) {
+        item(key = "discover_playlists") {
+          Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+              Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              CarText(stringResource(R.string.car_shell_featured), 21, bold = true, modifier = Modifier.weight(1f))
+              CarPill(stringResource(R.string.car_discover_daily_refresh), false) {
+                playlistShuffleSeed = System.currentTimeMillis()
+                if (discover.playlists.size < 24 && discover.hasMorePlaylists && !loadingMorePlaylists) {
+                  loadNextPlaylistPage()
+                }
+              }
+              CarPill(stringResource(R.string.car_discover_view_all), false) { showAllPlaylists = true }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+              items(
+                items = featuredColumns,
+                key = { col -> col.joinToString("|") { "${it.source}:${it.id}" } },
+              ) { col ->
+                Column(
+                  Modifier.width(152.dp),
+                  verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                  col.forEach { entry ->
+                    PlaylistCard(entry, Modifier.fillMaxWidth()) {
+                      detailTitle = entry.name
+                      detailSource = entry.source
+                      detailId = entry.id
+                      detailIsChart = false
+                    }
+                  }
+                }
+              }
+              if (discover.hasMorePlaylists) {
+                item(key = "load_more_playlists") {
+                  Column(
+                    Modifier
+                      .width(132.dp)
+                      .height(318.dp)
+                      .clip(MORE_CARD_SHAPE)
+                      .background(ink.copy(if (dark) .09f else .07f))
+                      .border(BorderStroke(1.dp, ink.copy(.12f)), MORE_CARD_SHAPE)
+                      .clickable(enabled = !loadingMorePlaylists, onClick = ::loadNextPlaylistPage),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                  ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(34.dp))
+                    CarText(
+                      stringResource(if (loadingMorePlaylists) R.string.car_shell_loading else R.string.car_shell_load_more),
+                      15,
+                      muted = true,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Zone 4: Multi-platform Hot Songs
+      if (hotTrackPairs.isNotEmpty()) {
+        item(key = "discover_hot_header") {
+          Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CarText(stringResource(R.string.car_discover_hot_songs), 21, bold = true, modifier = Modifier.weight(1f))
+            CarPill(stringResource(R.string.car_shell_all), true) {
+              player.playTrack(discover.hotTracks.first(), discover.hotTracks)
+            }
+          }
+        }
+        itemsIndexed(
+          items = hotTrackPairs,
+          key = { _, pair -> "hot_" + pair.joinToString("|") { "${it.source}:${it.id}" } },
+        ) { rowIdx, pair ->
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            pair.forEachIndexed { colIdx, song ->
+              Box(Modifier.weight(1f)) {
+                CarTrackRow(
+                  track = song,
+                  playing = song.id == state.currentTrack?.id,
+                  favorite = song.id in favorites,
+                  rank = rowIdx * 2 + colIdx + 1,
+                ) {
+                  player.playTrack(song, discover.hotTracks)
+                }
+              }
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
           }
         }
       }
@@ -790,7 +819,7 @@ private fun CarDailyRecommendView(
           .clip(CircleShape)
           .background(ink.copy(.10f))
           .border(BorderStroke(1.dp, ink.copy(.14f)), CircleShape)
-          .clickable(enabled = !loading) { showBindDialog = true }
+          .clickable { showBindDialog = true }
           .heightIn(min = 52.dp)
           .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -25,6 +25,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.random.Random
 import kotlin.math.roundToLong
 
 // Shared across query changes. Cancelling a coroutine cannot stop a synchronous SDK call.
@@ -282,6 +283,15 @@ internal fun filterAndSortPlaylists(
   } else {
     filtered
   }
+}
+
+internal fun pickRandomFeaturedPlaylists(
+  playlists: List<SongListItem>,
+  seed: Long,
+  limit: Int = 20,
+): List<SongListItem> {
+  if (playlists.size <= 1) return playlists.take(limit)
+  return playlists.shuffled(Random(seed)).take(limit)
 }
 
 // Returns true when `lastUpdatedMs` is null or falls on an earlier local calendar day than `nowMs`.

@@ -166,21 +166,23 @@ internal fun CarShell(
       val height = maxHeight - insets.calculateTopPadding() - insets.calculateBottomPadding()
       val wide = width >= 1100.dp && height >= 560.dp
       val compact = width < 800.dp || height < 420.dp
-      val space = if (wide) 24.dp else 10.dp
-      val railMaxHeight = (height - space * 2).coerceAtLeast(192.dp)
+      val hPad = if (wide) 18.dp else 10.dp
+      val vPad = if (wide) 14.dp else 8.dp
+      val space = if (wide) 20.dp else 10.dp
+      val railMaxHeight = (height - vPad * 2).coerceAtLeast(192.dp)
       val barHeight = if (wide) 104.dp else 84.dp
-      val bodyWidth = (width - space * 3 - 82.dp).coerceAtLeast(320.dp)
-      val fullContentHeight = (height - space * 2).coerceAtLeast(240.dp)
+      val bodyWidth = (width - hPad * 2 - space - 82.dp).coerceAtLeast(320.dp)
+      val fullContentHeight = (height - vPad * 2).coerceAtLeast(240.dp)
       val showCoverFlow = contentTab == CarTab.Now && focus && !compact
 
-      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space)) {
+      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = hPad, vertical = vPad)) {
         if (showCoverFlow) {
           CarCoverFlowStage(
             state = state,
             settings = settings,
             wide = wide,
-            stageWidth = (width - space * 2).coerceAtLeast(400.dp),
-            stageHeight = (height - space * 2).coerceAtLeast(280.dp),
+            stageWidth = (width - hPad * 2).coerceAtLeast(400.dp),
+            stageHeight = (height - vPad * 2).coerceAtLeast(280.dp),
             modifier = Modifier.fillMaxSize(),
             onOpenQuality = { showQuality = true },
             onSelectAlbum = ::selectFromCoverFlow,
@@ -196,7 +198,7 @@ internal fun CarShell(
             CarRail(tab, railMaxHeight, reduced, dark, ::select, hasUpdate = hasUpdate)
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
               val now = contentTab == CarTab.Now
-              val fraction = if (wide) .45f else .51f
+              val fraction = if (wide) .48f else .51f
               val body = Modifier.weight(1f).fillMaxWidth()
 
               holder.SaveableStateProvider(contentTab.name) {
@@ -598,19 +600,23 @@ internal fun CarTransport(
   val size = when {
     inMiniBar && wide -> 66.dp
     inMiniBar -> 56.dp
-    wide -> 82.dp
-    else -> 68.dp
+    wide -> 74.dp
+    else -> 64.dp
   }
   val mainSize = when {
     inMiniBar && wide -> 72.dp
     inMiniBar -> 62.dp
-    wide -> 88.dp
-    else -> 76.dp
+    wide -> 86.dp
+    else -> 74.dp
   }
   val playing = state.isPlaying
   val extra = !compact
   Box(modifier, contentAlignment = Alignment.Center) {
-    Row(Modifier.widthIn(max = 540.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+    Row(
+      Modifier.widthIn(max = 580.dp).fillMaxWidth(),
+      horizontalArrangement = if (inMiniBar) Arrangement.SpaceEvenly else Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
       if (extra) {
         val (icon, label) = when (state.playMode) {
           PlayMode.RANDOM -> Icons.Rounded.Shuffle to R.string.car_shell_shuffle

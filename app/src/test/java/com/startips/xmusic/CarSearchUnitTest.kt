@@ -13,6 +13,7 @@ import com.startips.xmusic.data.car.isDifferentCalendarDay
 import com.startips.xmusic.data.car.parsePlayCountHeat
 import com.startips.xmusic.data.car.peekQueueTrack
 import com.startips.xmusic.data.car.pickDiverseBoards
+import com.startips.xmusic.data.car.pickRandomFeaturedPlaylists
 import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
 import com.startips.xmusic.data.car.sameRecording
 import com.startips.xmusic.data.car.searchCarMusic
@@ -236,5 +237,17 @@ class CarSearchUnitTest {
     assertEquals(bound.bindingKey, parsedCache.bindingKey)
     assertEquals(1, parsedCache.tracks.size)
     assertEquals("晴天", parsedCache.tracks.first().name)
+  }
+
+  @Test fun shufflesFeaturedPlaylistsDeterministicallyBySeed() {
+    val pool = (1..24).map { i ->
+      SongListItem(id = "pl_$i", name = "歌单 $i", source = "wy")
+    }
+    val batchA = pickRandomFeaturedPlaylists(pool, seed = 1001L, limit = 16)
+    val batchB = pickRandomFeaturedPlaylists(pool, seed = 2002L, limit = 16)
+    assertEquals(16, batchA.size)
+    assertEquals(16, batchA.map { it.id }.toSet().size)
+    assertNotEquals(batchA.map { it.id }, batchB.map { it.id })
+    assertEquals(batchA.map { it.id }, pickRandomFeaturedPlaylists(pool, seed = 1001L, limit = 16).map { it.id })
   }
 }
