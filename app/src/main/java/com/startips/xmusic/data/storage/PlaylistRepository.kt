@@ -1071,16 +1071,16 @@ internal suspend fun fetchOnlinePlaylistFull(
       endReason = PlaylistFetchEndReason.TRUNCATED_MAX_TRACKS
       break
     }
-    if (reachedByCount) {
-      endReason = PlaylistFetchEndReason.COMPLETE
-      break
-    }
     if (res.list.isEmpty()) {
       endReason = if (page > 1 && (knownTotal == 0 || all.size < knownTotal)) {
         PlaylistFetchEndReason.UNEXPECTED_EMPTY_PAGE
       } else {
         PlaylistFetchEndReason.COMPLETE
       }
+      break
+    }
+    if (reachedByCount) {
+      endReason = PlaylistFetchEndReason.COMPLETE
       break
     }
     if (addedThisPage == 0 || (page > 1 && res.page == 1)) {
