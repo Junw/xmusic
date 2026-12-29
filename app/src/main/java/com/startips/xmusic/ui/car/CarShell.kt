@@ -52,6 +52,7 @@ import coil3.request.crossfade
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.core.util.PowerSaveMonitor
+import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
@@ -167,7 +168,7 @@ internal fun CarShell(
       val railMaxHeight = (height - space * 2).coerceAtLeast(192.dp)
       val barHeight = if (wide) 104.dp else 84.dp
       val bodyWidth = (width - space * 3 - 82.dp).coerceAtLeast(320.dp)
-      val bodyHeight = (height - space * 2 - barHeight - 10.dp).coerceAtLeast(200.dp)
+      val fullContentHeight = (height - space * 2).coerceAtLeast(240.dp)
       val showCoverFlow = contentTab == CarTab.Now && focus && !compact
 
       Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(space)) {
@@ -193,7 +194,7 @@ internal fun CarShell(
             CarRail(tab, railMaxHeight, reduced, dark, ::select, hasUpdate = hasUpdate)
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
               val now = contentTab == CarTab.Now
-              val fraction = if (wide) .44f else .51f
+              val fraction = if (wide) .45f else .51f
               val body = Modifier.weight(1f).fillMaxWidth()
 
               holder.SaveableStateProvider(contentTab.name) {
@@ -204,7 +205,7 @@ internal fun CarShell(
                     settings = settings,
                     modifier = body,
                     bodyWidth = bodyWidth,
-                    bodyHeight = bodyHeight,
+                    bodyHeight = if (compact) (fullContentHeight - barHeight - 10.dp).coerceAtLeast(180.dp) else fullContentHeight,
                     fraction = fraction,
                     wide = wide,
                     compact = compact,
@@ -234,75 +235,80 @@ internal fun CarShell(
                 }
               }
 
-              val miniBarShape = RoundedCornerShape(if (wide) 38.dp else 30.dp)
-              Box(
-                Modifier.fillMaxWidth().height(barHeight)
-                  .then(
-                    if (now) Modifier
-                    else Modifier
-                      .clip(miniBarShape)
-                      .background(ink.copy(if (dark) .095f else .065f))
-                      .border(BorderStroke(1.dp, ink.copy(if (dark) .14f else .10f)), miniBarShape)
-                      .padding(horizontal = if (wide) 18.dp else 12.dp),
-                  ),
-              ) {
-                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                  CarTransport(
-                    state = state,
-                    favorite = state.currentTrack?.id in favorites,
-                    wide = wide,
-                    compact = compact,
-                    inMiniBar = !now,
-                    modifier = if (now) Modifier.fillMaxWidth(fraction) else Modifier.weight(0.47f),
-                    onStart = { select(CarTab.Library) },
-                  )
-                  if (compact && now) {
-                    Spacer(Modifier.weight(1f))
-                    CarAction(
-                      if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                      R.string.car_shell_favorite, 66.dp, liked = state.currentTrack?.id in favorites,
-                      enabled = state.currentTrack != null,
-                    ) { AppGraph.playbackManager.toggleCurrentFavorite() }
-                    CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 66.dp) { queue = !queue }
-                  } else if (!now) {
-                    Box(
-                      Modifier
-                        .padding(horizontal = if (wide) 12.dp else 8.dp)
-                        .width(1.dp)
-                        .height(if (wide) 48.dp else 38.dp)
-                        .background(ink.copy(if (dark) .14f else .10f)),
+              // In non-compact Now mode, CarTransport is integrated directly inside CarNowPlaying's
+              // left column so the artwork + title + progress + controls form one balanced visual block
+              // and the right-side lyrics use the full vertical height.
+              if (!now || compact) {
+                val miniBarShape = RoundedCornerShape(if (wide) 38.dp else 30.dp)
+                Box(
+                  Modifier.fillMaxWidth().height(barHeight)
+                    .then(
+                      if (now) Modifier
+                      else Modifier
+                        .clip(miniBarShape)
+                        .background(ink.copy(if (dark) .095f else .065f))
+                        .border(BorderStroke(1.dp, ink.copy(if (dark) .14f else .10f)), miniBarShape)
+                        .padding(horizontal = if (wide) 18.dp else 12.dp),
+                    ),
+                ) {
+                  Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    CarTransport(
+                      state = state,
+                      favorite = state.currentTrack?.id in favorites,
+                      wide = wide,
+                      compact = compact,
+                      inMiniBar = !now,
+                      modifier = if (now) Modifier.fillMaxWidth(fraction) else Modifier.weight(0.47f),
+                      onStart = { select(CarTab.Library) },
                     )
-                    val track = state.currentTrack
-                    Row(
-                      Modifier.weight(0.53f).fillMaxHeight(),
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp),
-                    ) {
-                      Box(Modifier.clickable { select(CarTab.Now) }) {
-                        CarArt(track?.img, if (wide) 62.dp else 50.dp)
-                      }
-                      if (track != null) {
-                        CarMiniBarTrackWithSeek(
-                          track = track,
-                          wide = wide,
-                          modifier = Modifier.weight(1f),
-                          onOpenNow = { select(CarTab.Now) },
-                        )
-                      } else {
-                        Box(
-                          Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) },
-                          contentAlignment = Alignment.CenterStart,
-                        ) {
-                          CarText(stringResource(R.string.car_shell_unavailable), if (wide) 18 else 16, bold = true)
-                        }
-                      }
+                    if (compact && now) {
+                      Spacer(Modifier.weight(1f))
                       CarAction(
-                        Icons.AutoMirrored.Rounded.QueueMusic,
-                        R.string.car_shell_queue,
-                        if (wide) 64.dp else 54.dp,
+                        if (state.currentTrack?.id in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        R.string.car_shell_favorite, 66.dp, liked = state.currentTrack?.id in favorites,
+                        enabled = state.currentTrack != null,
+                      ) { AppGraph.playbackManager.toggleCurrentFavorite() }
+                      CarAction(Icons.AutoMirrored.Rounded.QueueMusic, R.string.car_shell_queue, 66.dp) { queue = !queue }
+                    } else if (!now) {
+                      Box(
+                        Modifier
+                          .padding(horizontal = if (wide) 12.dp else 8.dp)
+                          .width(1.dp)
+                          .height(if (wide) 48.dp else 38.dp)
+                          .background(ink.copy(if (dark) .14f else .10f)),
+                      )
+                      val track = state.currentTrack
+                      Row(
+                        Modifier.weight(0.53f).fillMaxHeight(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp),
                       ) {
-                        queue = true
-                        select(CarTab.Now)
+                        Box(Modifier.clickable { select(CarTab.Now) }) {
+                          CarArt(track?.img, if (wide) 62.dp else 50.dp)
+                        }
+                        if (track != null) {
+                          CarMiniBarTrackWithSeek(
+                            track = track,
+                            wide = wide,
+                            modifier = Modifier.weight(1f),
+                            onOpenNow = { select(CarTab.Now) },
+                          )
+                        } else {
+                          Box(
+                            Modifier.weight(1f).fillMaxHeight().clickable { select(CarTab.Now) },
+                            contentAlignment = Alignment.CenterStart,
+                          ) {
+                            CarText(stringResource(R.string.car_shell_unavailable), if (wide) 18 else 16, bold = true)
+                          }
+                        }
+                        CarAction(
+                          Icons.AutoMirrored.Rounded.QueueMusic,
+                          R.string.car_shell_queue,
+                          if (wide) 64.dp else 54.dp,
+                        ) {
+                          queue = true
+                          select(CarTab.Now)
+                        }
                       }
                     }
                   }
@@ -470,13 +476,16 @@ internal fun CarArt(
   crossfadeMs: Int = 120,
 ) {
   val context = LocalContext.current
-  val px = with(LocalDensity.current) { side.roundToPx().coerceIn(96, 640) }
-  val hasUrl = !url.isNullOrBlank()
-  val request = remember(url, px, crossfadeMs) {
+  val px = with(LocalDensity.current) { side.roundToPx().coerceIn(96, 800) }
+  val resolvedUrl = remember(url, side) {
+    if (side >= 180.dp) resolveHdAlbumArtUrl(url, 800) else url
+  }
+  val hasUrl = !resolvedUrl.isNullOrBlank()
+  val request = remember(resolvedUrl, px, crossfadeMs) {
     if (!hasUrl) null
     else {
       ImageRequest.Builder(context)
-        .data(url)
+        .data(resolvedUrl)
         .size(px)
         .allowRgb565(true)
         .allowHardware(true)
@@ -573,7 +582,7 @@ internal fun CarAction(
 }
 
 @Composable
-private fun CarTransport(
+internal fun CarTransport(
   state: PlaybackUiState,
   favorite: Boolean,
   wide: Boolean,

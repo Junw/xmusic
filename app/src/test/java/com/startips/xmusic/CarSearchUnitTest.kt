@@ -11,6 +11,7 @@ import com.startips.xmusic.data.car.isDifferentCalendarDay
 import com.startips.xmusic.data.car.parsePlayCountHeat
 import com.startips.xmusic.data.car.peekQueueTrack
 import com.startips.xmusic.data.car.pickDiverseBoards
+import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
 import com.startips.xmusic.data.car.sameRecording
 import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.car.searchCarPlaylists
@@ -187,5 +188,29 @@ class CarSearchUnitTest {
     assertEquals(nextUp, peekQueueTrack(uiState, 1))
     assertEquals(c, peekQueueTrack(uiState, 2))
     assertEquals(a, peekQueueTrack(uiState, -1))
+  }
+
+  @Test fun upgradesPlatformThumbnailsToHdAlbumArtSafely() {
+    assertEquals(
+      "https://p1.music.126.net/abc/123.jpg?param=800y800",
+      resolveHdAlbumArtUrl("https://p1.music.126.net/abc/123.jpg?param=130y130"),
+    )
+    assertEquals(
+      "https://y.gtimg.cn/music/photo_new/T002R800x800M000001abc.jpg",
+      resolveHdAlbumArtUrl("https://y.gtimg.cn/music/photo_new/T002R300x300M000001abc.jpg"),
+    )
+    assertEquals(
+      "https://imge.kugou.com/stdmusic/480/20240101/abc.jpg",
+      resolveHdAlbumArtUrl("https://imge.kugou.com/stdmusic/150/20240101/abc.jpg"),
+    )
+    assertEquals(
+      "https://img2.kuwo.cn/star/albumcover/500/12/34/abc.jpg",
+      resolveHdAlbumArtUrl("https://img2.kuwo.cn/star/albumcover/120/12/34/abc.jpg"),
+    )
+    assertEquals(
+      "https://example.com/custom.jpg",
+      resolveHdAlbumArtUrl("https://example.com/custom.jpg"),
+    )
+    assertNull(resolveHdAlbumArtUrl(null))
   }
 }

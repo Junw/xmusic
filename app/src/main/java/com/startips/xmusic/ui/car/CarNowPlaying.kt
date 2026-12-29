@@ -64,6 +64,7 @@ import coil3.request.crossfade
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.data.car.peekQueueTrack
+import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
 import com.startips.xmusic.playback.PlaybackProgressState
@@ -74,7 +75,7 @@ import kotlin.math.abs
 import kotlin.math.sign
 
 private const val VERTICAL_PAGER_ORIGIN = Int.MAX_VALUE / 2
-private const val COVERFLOW_DECODE_PX = 240
+private const val COVERFLOW_DECODE_PX = 512
 private val COVERFLOW_CARD_SHAPE = RoundedCornerShape(12)
 private val COVERFLOW_FALLBACK_BRUSH = Brush.linearGradient(
   listOf(Color(0xFF3E788A), Color(0xFF2B4566), Color(0xFF3C3054)),
@@ -112,27 +113,37 @@ internal fun CarNowPlaying(
   }
 
   val leftColWidth = if (compact) bodyWidth else (bodyWidth * fraction)
-  val side = minOf((leftColWidth - 28.dp) * .79f, bodyHeight - if (wide) 168.dp else 132.dp).coerceIn(60.dp, 350.dp)
-  val rightColHeight = (bodyHeight - 62.dp).coerceAtLeast(160.dp)
+  val side = if (compact) {
+    minOf((leftColWidth - 20.dp) * .88f, bodyHeight - 132.dp).coerceIn(80.dp, 360.dp)
+  } else {
+    minOf(
+      (leftColWidth - 16.dp) * 0.92f,
+      bodyHeight - if (wide) 222.dp else 188.dp,
+    ).coerceIn(140.dp, 460.dp)
+  }
+  val rightColHeight = (bodyHeight - 62.dp).coerceAtLeast(180.dp)
 
   Row(modifier) {
     Column(
       Modifier
         .fillMaxWidth(if (compact) 1f else fraction)
         .fillMaxHeight()
-        .padding(horizontal = 14.dp),
+        .padding(horizontal = 10.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp, Alignment.CenterVertically),
     ) {
-      Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-        CarSwipeableArtwork(
-          state = state,
-          side = side,
-          enabled = track != null,
-          onNext = { AppGraph.playbackManager.playNext() },
-          onPrev = { AppGraph.playbackManager.playPrevious() },
-        )
-      }
-      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      CarSwipeableArtwork(
+        state = state,
+        side = side,
+        enabled = track != null,
+        onNext = { AppGraph.playbackManager.playNext() },
+        onPrev = { AppGraph.playbackManager.playPrevious() },
+      )
+      Row(
+        Modifier.widthIn(max = (side + 48.dp)).fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         Column(Modifier.weight(1f)) {
           CarText(track?.name ?: stringResource(R.string.car_shell_idle), if (wide) 30 else 22, bold = true)
           val subtitle = when {
@@ -151,12 +162,25 @@ internal fun CarNowPlaying(
         }
       }
       if (track != null) {
-        CarProgress(track.durationSec)
+        Column(Modifier.widthIn(max = (side + 48.dp)).fillMaxWidth()) {
+          CarProgress(track.durationSec)
+        }
       } else if (compact) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           CarPill(stringResource(R.string.car_shell_discover), true, onClick = onDiscover)
           CarPill(stringResource(R.string.car_shell_library), false, onClick = onLibrary)
         }
+      }
+      if (!compact) {
+        CarTransport(
+          state = state,
+          favorite = state.currentTrack?.id in favorites,
+          wide = wide,
+          compact = false,
+          inMiniBar = false,
+          modifier = Modifier.widthIn(max = (side + 48.dp)).fillMaxWidth(),
+          onStart = onLibrary,
+        )
       }
     }
     if (compact) return@Row
@@ -317,11 +341,11 @@ internal fun CarCoverFlowStage(
 
     val galleryWidth = (stageWidth - 20.dp).coerceAtLeast(360.dp)
     val galleryHeight = (stageHeight - 58.dp).coerceAtLeast(220.dp)
-    val cardSide = minOf(galleryHeight * 0.62f, galleryWidth * 0.30f).coerceIn(220.dp, 420.dp)
+    val cardSide = minOf(galleryHeight * 0.74f, galleryWidth * 0.36f).coerceIn(260.dp, 500.dp)
     val overlap = cardSide * 0.54f
     val stepDp = cardSide - overlap
     val sidePadding = ((galleryWidth - cardSide) * 0.5f).coerceAtLeast(16.dp)
-    val labelWidth = (cardSide * 0.80f).coerceAtLeast(140.dp)
+    val labelWidth = (cardSide * 0.80f).coerceAtLeast(150.dp)
     val densityLocal = LocalDensity.current
     val cardPx = with(densityLocal) { cardSide.toPx().coerceAtLeast(1f) }
     val stepPx = with(densityLocal) { stepDp.toPx().coerceAtLeast(1f) }
@@ -494,12 +518,13 @@ internal fun CarCoverFlowStage(
 @Composable
 private fun CoverFlowAlbumThumb(url: String?) {
   val context = LocalContext.current
-  val hasUrl = !url.isNullOrBlank()
-  val request = remember(url) {
+  val hdUrl = remember(url) { resolveHdAlbumArtUrl(url, 800) }
+  val hasUrl = !hdUrl.isNullOrBlank()
+  val request = remember(hdUrl) {
     if (!hasUrl) null
     else {
       ImageRequest.Builder(context)
-        .data(url)
+        .data(hdUrl)
         .size(COVERFLOW_DECODE_PX)
         .allowRgb565(true)
         .allowHardware(true)
