@@ -9,7 +9,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val customVersionName = project.findProperty("MYAPP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "4.2.5"
+val customVersionName = project.findProperty("MYAPP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: "4.2.6"
 val customVersionSuffix = project.findProperty("MYAPP_VERSION_SUFFIX")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 val derivedVersionCode = customVersionName.removePrefix("v").removePrefix("V")
     .substringBefore('-')

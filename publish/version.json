@@ -1,1 +1,1 @@
-{"version":"4.2.5","desc":"Xmusic 车机版 v4.2.5（com.junw.xmusic）\n- 高通 8295 深度性能重构：零离屏 FBO 液态玻璃侧栏、零重组进度条与 Baseline Profile AOT\n- 全屏理想 i6 风格 3D 唱片流：纯 RenderNode 矩阵管线、高清专辑大图与阻尼优化\n- 在听双栏页比例重平衡：更大播放控制、拉长进度条、无限上滑切歌与大字歌词\n- 发现页与每日推荐升级：精选榜单前置、两行随机精选歌单、每日推荐绑定自定义歌单 URL 自动日更\n- 修复歌单刷新误覆盖、返回在听误切歌、默认音源竞态与多源分页跳页问题","history":[]}
+{"version":"4.2.6","desc":"Xmusic Car v4.2.6（com.junw.xmusic）\n- 桌面应用名称正式更名为「Xmusic Car」\n- 保持独立包名与签名，支持从 v4.2.5 无缝在线覆盖更新","history":[]}
