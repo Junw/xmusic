@@ -1,17 +1,27 @@
 package com.startips.xmusic.data.car
 
+import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
+import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
 import com.startips.xmusic.playback.PlaybackUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
@@ -332,5 +342,180 @@ internal fun resolveHdAlbumArtUrl(url: String?, targetPx: Int = 800): String? {
       KW_SIZE_REGEX.replace(raw, "$1500$2")
     }
     else -> raw
+  }
+}
+
+internal data class CarDailyBoundPlaylist(
+  val source: String,
+  val sourceListId: String,
+  val rawInput: String,
+  val name: String,
+) {
+  val bindingKey: String get() = "$source|$sourceListId"
+
+  fun toJsonString(): String = JSONObject().apply {
+    put("source", source)
+    put("sourceListId", sourceListId)
+    put("rawInput", rawInput)
+    put("name", name)
+  }.toString()
+
+  companion object {
+    fun fromJsonString(raw: String?): CarDailyBoundPlaylist? {
+      if (raw.isNullOrBlank()) return null
+      return runCatching {
+        val obj = JSONObject(raw)
+        val source = obj.optString("source", "").trim()
+        val sourceListId = obj.optString("sourceListId", "").trim()
+        if (source.isEmpty() || sourceListId.isEmpty()) return null
+        CarDailyBoundPlaylist(
+          source = source,
+          sourceListId = sourceListId,
+          rawInput = obj.optString("rawInput", sourceListId).trim().ifEmpty { sourceListId },
+          name = obj.optString("name", sourceListId).trim().ifEmpty { sourceListId },
+        )
+      }.getOrNull()
+    }
+  }
+}
+
+internal data class CarDailyCachedTracks(
+  val dateKey: String,
+  val bindingKey: String,
+  val tracks: List<MusicTrack>,
+) {
+  fun toJsonString(): String = JSONObject().apply {
+    put("dateKey", dateKey)
+    put("bindingKey", bindingKey)
+    val arr = JSONArray()
+    for (t in tracks) arr.put(t.toStorageJson())
+    put("tracks", arr)
+  }.toString()
+
+  companion object {
+    const val SMART_BINDING_KEY = "smart_daily"
+
+    fun fromJsonString(raw: String?): CarDailyCachedTracks? {
+      if (raw.isNullOrBlank()) return null
+      return runCatching {
+        val obj = JSONObject(raw)
+        val dateKey = obj.optString("dateKey", "").trim()
+        val bindingKey = obj.optString("bindingKey", SMART_BINDING_KEY).trim().ifEmpty { SMART_BINDING_KEY }
+        val arr = obj.optJSONArray("tracks") ?: return null
+        val list = ArrayList<MusicTrack>(arr.length())
+        for (i in 0 until arr.length()) {
+          val item = arr.optJSONObject(i) ?: continue
+          MusicTrack.fromStorageJson(item)?.let(list::add)
+        }
+        if (dateKey.isEmpty() || list.isEmpty()) return null
+        CarDailyCachedTracks(dateKey = dateKey, bindingKey = bindingKey, tracks = list)
+      }.getOrNull()
+    }
+  }
+}
+
+/**
+ * Persistent Car Mode Daily Mix store:
+ * - Supports binding a user's personal daily-updating online playlist URL/ID
+ * - Caches today's tracks locally by YYYY-MM-DD so same-day opens are instant
+ * - Automatically syncs once per new calendar day on cold start or first open
+ */
+internal object CarDailyMixStore {
+  private const val KEY_BOUND_PLAYLIST = "@car_daily_bound_playlist_v1"
+  private const val KEY_DAILY_CACHE = "@car_daily_tracks_cache_v1"
+
+  @Volatile private var hydrated = false
+  @Volatile private var cachedTracks: CarDailyCachedTracks? = null
+  private val _boundPlaylist = MutableStateFlow<CarDailyBoundPlaylist?>(null)
+  val boundPlaylist: StateFlow<CarDailyBoundPlaylist?> = _boundPlaylist.asStateFlow()
+
+  suspend fun ensureHydrated() {
+    if (hydrated) return
+    withContext(Dispatchers.IO) {
+      if (hydrated) return@withContext
+      val engine = AppGraph.storageEngine
+      _boundPlaylist.value = CarDailyBoundPlaylist.fromJsonString(
+        runCatching { engine.getItem(KEY_BOUND_PLAYLIST) }.getOrNull(),
+      )
+      cachedTracks = CarDailyCachedTracks.fromJsonString(
+        runCatching { engine.getItem(KEY_DAILY_CACHE) }.getOrNull(),
+      )
+      hydrated = true
+    }
+  }
+
+  fun currentBindingKey(): String = _boundPlaylist.value?.bindingKey ?: CarDailyCachedTracks.SMART_BINDING_KEY
+
+  fun peekFreshTracksForToday(todayKey: String = LocalDate.now().toString()): List<MusicTrack>? {
+    val cur = cachedTracks ?: return null
+    return if (cur.dateKey == todayKey && cur.bindingKey == currentBindingKey() && cur.tracks.isNotEmpty()) {
+      cur.tracks
+    } else {
+      null
+    }
+  }
+
+  suspend fun saveTodayTracks(
+    tracks: List<MusicTrack>,
+    dateKey: String = LocalDate.now().toString(),
+    bindingKey: String = currentBindingKey(),
+  ) {
+    if (tracks.isEmpty()) return
+    val entry = CarDailyCachedTracks(dateKey = dateKey, bindingKey = bindingKey, tracks = tracks)
+    cachedTracks = entry
+    withContext(Dispatchers.IO) {
+      runCatching { AppGraph.storageEngine.setItem(KEY_DAILY_CACHE, entry.toJsonString()) }
+    }
+  }
+
+  suspend fun saveBindingAndTracks(
+    binding: CarDailyBoundPlaylist,
+    tracks: List<MusicTrack>,
+    dateKey: String = LocalDate.now().toString(),
+  ) {
+    hydrated = true
+    _boundPlaylist.value = binding
+    val entry = CarDailyCachedTracks(dateKey = dateKey, bindingKey = binding.bindingKey, tracks = tracks)
+    cachedTracks = entry
+    withContext(Dispatchers.IO) {
+      runCatching { AppGraph.storageEngine.setItem(KEY_BOUND_PLAYLIST, binding.toJsonString()) }
+      if (tracks.isNotEmpty()) {
+        runCatching { AppGraph.storageEngine.setItem(KEY_DAILY_CACHE, entry.toJsonString()) }
+      }
+    }
+  }
+
+  suspend fun clearBinding() {
+    hydrated = true
+    _boundPlaylist.value = null
+    cachedTracks = null
+    withContext(Dispatchers.IO) {
+      runCatching { AppGraph.storageEngine.removeItem(KEY_BOUND_PLAYLIST) }
+      runCatching { AppGraph.storageEngine.removeItem(KEY_DAILY_CACHE) }
+    }
+  }
+
+  suspend fun fetchBoundPlaylistTracks(binding: CarDailyBoundPlaylist): Pair<String, List<MusicTrack>> {
+    val sdk = AppGraph.musicSdkRegistry.get(binding.source) ?: AppGraph.wySdk
+    val queryId = binding.rawInput.ifBlank { binding.sourceListId }
+    val fetched = fetchOnlinePlaylistFull(
+      fetchPage = { page -> sdk.getSongListDetail(queryId, page) },
+    )
+    val resolvedName = fetched.info?.name?.trim()?.takeIf { it.isNotEmpty() } ?: binding.name
+    return resolvedName to fetched.tracks
+  }
+
+  suspend fun syncBoundDailyPlaylistIfDueToday() {
+    ensureHydrated()
+    val bound = _boundPlaylist.value ?: return
+    val todayKey = LocalDate.now().toString()
+    if (peekFreshTracksForToday(todayKey) != null) return
+    runCatching {
+      val (resolvedName, tracks) = fetchBoundPlaylistTracks(bound)
+      if (tracks.isNotEmpty()) {
+        val updatedBinding = if (resolvedName != bound.name) bound.copy(name = resolvedName) else bound
+        saveBindingAndTracks(updatedBinding, tracks, dateKey = todayKey)
+      }
+    }
   }
 }

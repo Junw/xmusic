@@ -52,6 +52,7 @@ import coil3.request.crossfade
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.core.util.PowerSaveMonitor
+import com.startips.xmusic.data.car.CarDailyMixStore
 import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
@@ -113,6 +114,7 @@ internal fun CarShell(
   LaunchedEffect(Unit) {
     delay(3_500L)
     AppGraph.playlistAutoRefreshManager.runDailyFirstOpenOnlineSync()
+    CarDailyMixStore.syncBoundDailyPlaylistIfDueToday()
   }
 
   fun select(next: CarTab) {

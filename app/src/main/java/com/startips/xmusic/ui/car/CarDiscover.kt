@@ -17,11 +17,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -29,13 +37,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
+import com.startips.xmusic.data.backup.BackupRepository
+import com.startips.xmusic.data.car.CarDailyBoundPlaylist
+import com.startips.xmusic.data.car.CarDailyMixStore
 import com.startips.xmusic.data.car.filterAndSortPlaylists
 import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.interleaveUniquePlaylists
@@ -46,8 +59,11 @@ import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListItem
 import com.startips.xmusic.data.script.UserApiStatus
+import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
+import com.startips.xmusic.data.storage.normalizePlaylistSourceListId
 import com.startips.xmusic.playback.PlaybackUiState
 import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
+import com.startips.xmusic.ui.components.m3e.LocalXmusicSnackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -80,13 +96,6 @@ private val MORE_CARD_SHAPE = RoundedCornerShape(18.dp)
 private val CHART_CARD_SHAPE = RoundedCornerShape(20.dp)
 private val SHORTCUT_CARD_SHAPE = RoundedCornerShape(22.dp)
 private val HEAT_BADGE_SHAPE = RoundedCornerShape(10.dp)
-
-// In-memory daily recommendation cache keyed by local date (YYYY-MM-DD) so daily mix
-// auto-updates on the first open of each day and supports manual "refresh mix".
-private object CarDailyRecommendCache {
-  @Volatile var dateKey: String = ""
-  @Volatile var tracks: List<MusicTrack> = emptyList()
-}
 
 @Composable
 internal fun CarDiscover(
@@ -662,49 +671,104 @@ private fun CarDailyRecommendView(
 ) {
   val todayKey = remember { LocalDate.now().toString() }
   val todayLabel = remember { LocalDate.now().format(DateTimeFormatter.ofPattern("MM/dd")) }
+  val bound by CarDailyMixStore.boundPlaylist.collectAsStateWithLifecycle()
+  val snackbar = LocalXmusicSnackbar.current
+  val resources = LocalResources.current
+  val scope = rememberCoroutineScope()
+
   var refreshSeq by remember { mutableIntStateOf(0) }
+  var showBindDialog by remember { mutableStateOf(false) }
   var tracks by remember {
-    mutableStateOf(if (CarDailyRecommendCache.dateKey == todayKey) CarDailyRecommendCache.tracks else emptyList())
+    mutableStateOf(CarDailyMixStore.peekFreshTracksForToday(todayKey).orEmpty())
   }
   var loading by remember { mutableStateOf(tracks.isEmpty()) }
   var failed by remember { mutableStateOf(false) }
 
-  LaunchedEffect(todayKey, refreshSeq) {
-    val forceNewBatch = refreshSeq > 0
-    if (!forceNewBatch && CarDailyRecommendCache.dateKey == todayKey && CarDailyRecommendCache.tracks.isNotEmpty()) {
-      tracks = CarDailyRecommendCache.tracks
-      loading = false
-      return@LaunchedEffect
+  LaunchedEffect(todayKey, bound?.bindingKey, refreshSeq) {
+    CarDailyMixStore.ensureHydrated()
+    val currentBound = CarDailyMixStore.boundPlaylist.value
+    val forceRefresh = refreshSeq > 0
+    if (!forceRefresh) {
+      val fresh = CarDailyMixStore.peekFreshTracksForToday(todayKey)
+      if (!fresh.isNullOrEmpty()) {
+        tracks = fresh
+        loading = false
+        failed = false
+        return@LaunchedEffect
+      }
     }
     loading = true
     failed = false
     try {
-      val excludeIds = if (forceNewBatch) tracks.mapTo(HashSet()) { it.id } else emptySet()
-      val batch = AppGraph.privateRadioEngine.generateBatch(
-        batchSize = 24,
-        excludeTrackIds = excludeIds,
-      ).tracks
-      val resolved = batch.ifEmpty {
-        if (forceNewBatch && fallbackHotTracks.size > 1) fallbackHotTracks.shuffled() else fallbackHotTracks
-      }
-      if (resolved.isNotEmpty()) {
-        CarDailyRecommendCache.dateKey = todayKey
-        CarDailyRecommendCache.tracks = resolved
-        tracks = resolved
+      if (currentBound != null) {
+        val (resolvedName, freshTracks) = CarDailyMixStore.fetchBoundPlaylistTracks(currentBound)
+        if (freshTracks.isNotEmpty()) {
+          val updated = if (resolvedName != currentBound.name) currentBound.copy(name = resolvedName) else currentBound
+          CarDailyMixStore.saveBindingAndTracks(updated, freshTracks, dateKey = todayKey)
+          tracks = freshTracks
+          if (forceRefresh) {
+            snackbar?.show(resources.getString(R.string.car_library_refreshed, updated.name, freshTracks.size))
+          }
+        } else {
+          failed = tracks.isEmpty()
+          if (forceRefresh) snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
+        }
       } else {
-        failed = true
+        val excludeIds = if (forceRefresh) tracks.mapTo(HashSet()) { it.id } else emptySet()
+        val batch = AppGraph.privateRadioEngine.generateBatch(
+          batchSize = 24,
+          excludeTrackIds = excludeIds,
+        ).tracks
+        val resolved = batch.ifEmpty {
+          if (forceRefresh && fallbackHotTracks.size > 1) fallbackHotTracks.shuffled() else fallbackHotTracks
+        }
+        if (resolved.isNotEmpty()) {
+          CarDailyMixStore.saveTodayTracks(resolved, dateKey = todayKey)
+          tracks = resolved
+        } else {
+          failed = tracks.isEmpty()
+        }
       }
     } catch (ce: CancellationException) {
       throw ce
     } catch (_: Exception) {
-      if (fallbackHotTracks.isNotEmpty() && tracks.isEmpty()) {
+      if (currentBound == null && fallbackHotTracks.isNotEmpty() && tracks.isEmpty()) {
         tracks = fallbackHotTracks
       } else {
         failed = tracks.isEmpty()
+        if (forceRefresh) snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
       }
     } finally {
       loading = false
     }
+  }
+
+  if (showBindDialog) {
+    CarBindDailyPlaylistDialog(
+      currentBound = bound,
+      onBound = { binding, fetchedTracks ->
+        showBindDialog = false
+        scope.launch {
+          CarDailyMixStore.saveBindingAndTracks(binding, fetchedTracks, dateKey = todayKey)
+          tracks = fetchedTracks
+          failed = false
+          loading = false
+          snackbar?.show(
+            resources.getString(R.string.car_discover_daily_bind_success, binding.name, fetchedTracks.size),
+          )
+        }
+      },
+      onUnbind = {
+        showBindDialog = false
+        scope.launch {
+          CarDailyMixStore.clearBinding()
+          tracks = emptyList()
+          refreshSeq++
+          snackbar?.show(resources.getString(R.string.car_discover_daily_unbind_success))
+        }
+      },
+      onDismiss = { showBindDialog = false },
+    )
   }
 
   val ink = carInk()
@@ -712,10 +776,33 @@ private fun CarDailyRecommendView(
     Row(
       Modifier.fillMaxWidth().height(64.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = onBack)
-      CarText("${stringResource(R.string.car_discover_daily)} · $todayLabel", 26, bold = true, modifier = Modifier.weight(1f))
+      Column(Modifier.weight(1f)) {
+        CarText("${stringResource(R.string.car_discover_daily)} · $todayLabel", 25, bold = true)
+        if (bound != null) {
+          CarText(stringResource(R.string.car_discover_daily_bound, bound!!.name), 14, muted = true)
+        }
+      }
+      Row(
+        Modifier
+          .clip(CircleShape)
+          .background(ink.copy(.10f))
+          .border(BorderStroke(1.dp, ink.copy(.14f)), CircleShape)
+          .clickable(enabled = !loading) { showBindDialog = true }
+          .heightIn(min = 52.dp)
+          .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+      ) {
+        Icon(Icons.Rounded.Link, null, Modifier.size(21.dp), tint = ink)
+        CarText(
+          stringResource(if (bound != null) R.string.car_discover_daily_change_bind else R.string.car_discover_daily_bind),
+          16,
+          bold = true,
+        )
+      }
       Row(
         Modifier
           .clip(CircleShape)
@@ -723,12 +810,16 @@ private fun CarDailyRecommendView(
           .border(BorderStroke(1.dp, ink.copy(.14f)), CircleShape)
           .clickable(enabled = !loading) { refreshSeq++ }
           .heightIn(min = 52.dp)
-          .padding(horizontal = 18.dp),
+          .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
       ) {
-        Icon(Icons.Rounded.Refresh, null, Modifier.size(22.dp), tint = ink)
-        CarText(stringResource(R.string.car_discover_daily_refresh), 16, bold = true)
+        Icon(Icons.Rounded.Refresh, null, Modifier.size(21.dp), tint = ink)
+        CarText(
+          stringResource(if (bound != null) R.string.car_library_refresh else R.string.car_discover_daily_refresh),
+          16,
+          bold = true,
+        )
       }
       if (tracks.isNotEmpty()) {
         CarPill(stringResource(R.string.car_shell_all), true) {
@@ -746,6 +837,115 @@ private fun CarDailyRecommendView(
 }
 
 @Composable
+private fun CarBindDailyPlaylistDialog(
+  currentBound: CarDailyBoundPlaylist?,
+  onBound: (CarDailyBoundPlaylist, List<MusicTrack>) -> Unit,
+  onUnbind: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val scope = rememberCoroutineScope()
+  val resources = LocalResources.current
+  val sources = AppGraph.musicSdkRegistry.orderedSources
+  var selectedSource by remember { mutableStateOf(currentBound?.source?.takeIf { it in sources } ?: sources.firstOrNull() ?: "wy") }
+  var input by remember { mutableStateOf(currentBound?.rawInput.orEmpty()) }
+  var binding by remember { mutableStateOf(false) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = { if (!binding) onDismiss() },
+    title = { Text(stringResource(R.string.car_discover_daily_bind_title)) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.car_discover_daily_bind_tip), style = MaterialTheme.typography.bodySmall)
+        Row(
+          Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          sources.forEach { src ->
+            FilterChip(
+              selected = selectedSource == src,
+              onClick = { selectedSource = src },
+              label = { Text(stringResource(sourceDisplayNameRes(src))) },
+            )
+          }
+        }
+        OutlinedTextField(
+          value = input,
+          onValueChange = { value ->
+            input = value
+            errorText = null
+            val detected = BackupRepository.detectSourceFromPlaylistInput(value, selectedSource)
+            if (detected != selectedSource && detected in sources) {
+              selectedSource = detected
+            }
+          },
+          singleLine = true,
+          placeholder = { Text(stringResource(R.string.car_library_import_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (errorText != null) {
+          Text(errorText.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        if (currentBound != null) {
+          OutlinedButton(
+            onClick = onUnbind,
+            enabled = !binding,
+            modifier = Modifier.fillMaxWidth().height(46.dp),
+          ) {
+            Text(stringResource(R.string.car_discover_daily_unbind))
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        enabled = !binding && input.isNotBlank(),
+        onClick = {
+          val clean = input.trim()
+          val src = BackupRepository.detectSourceFromPlaylistInput(clean, selectedSource)
+          binding = true
+          errorText = null
+          scope.launch {
+            runCatching {
+              val sdk = AppGraph.musicSdkRegistry.get(src) ?: AppGraph.wySdk
+              val normalizedId = normalizePlaylistSourceListId(src, clean) {
+                AppGraph.musicSdkRegistry.extractMiguPlaylistId(it)
+              }
+              val fetched = fetchOnlinePlaylistFull(
+                fetchPage = { page -> sdk.getSongListDetail(clean, page) },
+              )
+              if (fetched.tracks.isEmpty()) {
+                throw IllegalStateException(resources.getString(R.string.car_library_import_failed))
+              }
+              val title = fetched.info?.name?.trim()?.takeIf { it.isNotEmpty() } ?: normalizedId
+              CarDailyBoundPlaylist(
+                source = src,
+                sourceListId = normalizedId,
+                rawInput = clean,
+                name = title,
+              ) to fetched.tracks
+            }.onSuccess { (boundPl, fetchedTracks) ->
+              binding = false
+              onBound(boundPl, fetchedTracks)
+            }.onFailure { err ->
+              binding = false
+              errorText = err.message ?: resources.getString(R.string.car_library_import_failed)
+            }
+          }
+        },
+      ) {
+        Text(stringResource(if (binding) R.string.car_shell_loading else R.string.common_confirm))
+      }
+    },
+    dismissButton = {
+      TextButton(enabled = !binding, onClick = onDismiss) {
+        Text(stringResource(R.string.car_shell_close))
+      }
+    },
+  )
+}
+
+@Composable
 private fun ShortcutRow(
   state: PlaybackUiState,
   status: UserApiStatus,
@@ -756,10 +956,12 @@ private fun ShortcutRow(
   val library = AppGraph.playlistRepository
   val liked by library.favoriteTracks.collectAsStateWithLifecycle()
   val recent by library.recentTracks.collectAsStateWithLifecycle()
+  val boundDaily by CarDailyMixStore.boundPlaylist.collectAsStateWithLifecycle()
+  LaunchedEffect(Unit) { CarDailyMixStore.ensureHydrated() }
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
     Shortcut(
       R.string.car_discover_daily,
-      stringResource(R.string.car_discover_daily_sub),
+      boundDaily?.name ?: stringResource(R.string.car_discover_daily_sub),
       Color(0xFFD9843B),
       dark = dark,
       enabled = status is UserApiStatus.Ready,

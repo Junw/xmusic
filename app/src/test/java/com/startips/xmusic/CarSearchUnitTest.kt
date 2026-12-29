@@ -1,6 +1,8 @@
 package com.startips.xmusic
 
 import androidx.compose.ui.graphics.Color
+import com.startips.xmusic.data.car.CarDailyBoundPlaylist
+import com.startips.xmusic.data.car.CarDailyCachedTracks
 import com.startips.xmusic.data.car.filterAndSortPlaylists
 import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.groupTracksByAlbum
@@ -212,5 +214,27 @@ class CarSearchUnitTest {
       resolveHdAlbumArtUrl("https://example.com/custom.jpg"),
     )
     assertNull(resolveHdAlbumArtUrl(null))
+  }
+
+  @Test fun serializesAndRestoresDailyBoundPlaylistAndCache() {
+    val bound = CarDailyBoundPlaylist(
+      source = "wy",
+      sourceListId = "123456789",
+      rawInput = "https://music.163.com/playlist?id=123456789",
+      name = "我的每日推荐",
+    )
+    val parsedBound = CarDailyBoundPlaylist.fromJsonString(bound.toJsonString())
+    assertEquals(bound, parsedBound)
+    assertEquals("wy|123456789", bound.bindingKey)
+    assertNull(CarDailyBoundPlaylist.fromJsonString(""))
+
+    val t1 = song("wy").copy(id = "wy_1", name = "晴天")
+    val cache = CarDailyCachedTracks(dateKey = "2026-12-29", bindingKey = bound.bindingKey, tracks = listOf(t1))
+    val parsedCache = CarDailyCachedTracks.fromJsonString(cache.toJsonString())
+    assertNotNull(parsedCache)
+    assertEquals("2026-12-29", parsedCache!!.dateKey)
+    assertEquals(bound.bindingKey, parsedCache.bindingKey)
+    assertEquals(1, parsedCache.tracks.size)
+    assertEquals("晴天", parsedCache.tracks.first().name)
   }
 }

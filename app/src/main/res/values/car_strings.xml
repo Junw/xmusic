@@ -63,6 +63,14 @@
   <string name="car_discover_daily">Daily mix</string>
   <string name="car_discover_daily_sub">Curated for today</string>
   <string name="car_discover_daily_refresh">Refresh mix</string>
+  <string name="car_discover_daily_bind">Bind URL</string>
+  <string name="car_discover_daily_bound">Bound: %1$s</string>
+  <string name="car_discover_daily_change_bind">Change URL</string>
+  <string name="car_discover_daily_unbind">Unbind</string>
+  <string name="car_discover_daily_bind_title">Bind Daily Mix playlist</string>
+  <string name="car_discover_daily_bind_tip">Bind your own daily-updating playlist URL or ID. It will automatically sync once every day.</string>
+  <string name="car_discover_daily_bind_success">Bound %1$s (%2$d tracks), auto-syncs daily</string>
+  <string name="car_discover_daily_unbind_success">Unbound daily playlist; restored smart recommendations</string>
   <string name="car_library_import">Import playlist</string>
   <string name="car_library_import_online">Online link or ID</string>
   <string name="car_library_import_file">Local file (.json/.lxmc)</string>
