@@ -439,9 +439,14 @@ class PlaylistAutoRefreshManager(
           }
         } else {
           val sdk = musicSdkRegistry.get(src) ?: return
-          fetchOnlinePlaylistTracks(
+          val fetchResult = fetchOnlinePlaylistFull(
             fetchPage = { page -> sdk.getSongListDetail(sid, page) },
           )
+          if (!fetchResult.isComplete) {
+            lastFailedAtMs[currentPl.id] = System.currentTimeMillis()
+            return
+          }
+          fetchResult.tracks
         }
         val finishedAt = System.currentTimeMillis()
         if (freshTracks.isEmpty()) {

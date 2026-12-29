@@ -564,11 +564,11 @@ private fun FlowPillGrid(items: List<String>, onClick: (String) -> Unit) {
 
 private suspend fun fetchMoreTracks(sources: List<String>, keyword: String, page: Int): List<MusicTrack> =
   coroutineScope {
-    sources.distinct().take(4).map { src ->
+    sources.distinct().map { src ->
       async {
         try {
           withCarSearchPermit {
-            AppGraph.musicSdkRegistry.get(src)?.searchMusic(keyword, page, 20)?.list.orEmpty()
+            AppGraph.musicSdkRegistry.get(src)?.searchMusic(keyword, page, 24)?.list.orEmpty()
           }
         } catch (ce: CancellationException) {
           throw ce
@@ -581,7 +581,7 @@ private suspend fun fetchMoreTracks(sources: List<String>, keyword: String, page
 
 private suspend fun fetchMorePlaylists(sources: List<String>, keyword: String, page: Int): List<SongListItem> =
   coroutineScope {
-    sources.distinct().take(4).map { src ->
+    sources.distinct().map { src ->
       async {
         try {
           withCarSearchPermit {

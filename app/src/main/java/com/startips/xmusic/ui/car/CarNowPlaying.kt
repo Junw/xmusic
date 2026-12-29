@@ -67,8 +67,10 @@ import com.startips.xmusic.data.car.peekQueueTrack
 import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
+import com.startips.xmusic.playback.PlayMode
 import com.startips.xmusic.playback.PlaybackProgressState
 import com.startips.xmusic.playback.PlaybackUiState
+import kotlinx.coroutines.flow.drop
 import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
 import com.startips.xmusic.ui.dialog.resolveSimpleQualityBadge
 import kotlin.math.abs
@@ -521,12 +523,14 @@ internal fun CarCoverFlowStage(
 private fun CoverFlowAlbumThumb(url: String?) {
   val context = LocalContext.current
   val hdUrl = remember(url) { resolveHdAlbumArtUrl(url, 800) }
-  val hasUrl = !hdUrl.isNullOrBlank()
-  val request = remember(hdUrl) {
+  var fallbackToRaw by remember(url) { mutableStateOf(false) }
+  val activeUrl = if (fallbackToRaw || hdUrl.isNullOrBlank()) url else hdUrl
+  val hasUrl = !activeUrl.isNullOrBlank()
+  val request = remember(activeUrl) {
     if (!hasUrl) null
     else {
       ImageRequest.Builder(context)
-        .data(hdUrl)
+        .data(activeUrl)
         .size(COVERFLOW_DECODE_PX)
         .allowRgb565(true)
         .allowHardware(true)
@@ -542,6 +546,11 @@ private fun CoverFlowAlbumThumb(url: String?) {
     AsyncImage(
       model = request,
       contentDescription = null,
+      onError = {
+        if (!fallbackToRaw && !url.isNullOrBlank() && activeUrl != url) {
+          fallbackToRaw = true
+        }
+      },
       modifier = Modifier.fillMaxSize().background(Color(0xFF1A2230)),
       contentScale = ContentScale.Crop,
     )
@@ -559,18 +568,29 @@ private fun CarSwipeableArtwork(
   onPrev: () -> Unit,
 ) {
   val pagerState = rememberPagerState(initialPage = VERTICAL_PAGER_ORIGIN, pageCount = { Int.MAX_VALUE })
-  var syncedPage by remember { mutableIntStateOf(VERTICAL_PAGER_ORIGIN) }
+  var syncedPage by remember(pagerState) { mutableIntStateOf(pagerState.settledPage) }
   val latestNext by rememberUpdatedState(onNext)
   val latestPrev by rememberUpdatedState(onPrev)
 
   LaunchedEffect(pagerState, enabled) {
     if (!enabled) return@LaunchedEffect
-    snapshotFlow { pagerState.settledPage }.collect { settled ->
-      val delta = settled - syncedPage
-      if (delta != 0) {
-        syncedPage = settled
-        if (delta > 0) latestNext() else latestPrev()
+    syncedPage = pagerState.settledPage
+    snapshotFlow { pagerState.settledPage }
+      .drop(1)
+      .collect { settled ->
+        val delta = settled - syncedPage
+        if (delta != 0) {
+          syncedPage = settled
+          if (delta > 0) latestNext() else latestPrev()
+        }
       }
+  }
+
+  val nextPreview = remember(state.currentTrack?.id, state.currentIndex, state.queue.size, state.playMode, state.playLaterQueue.size) {
+    if (state.playMode == PlayMode.RANDOM) {
+      AppGraph.playbackManager.peekNextTrackReadOnly()
+    } else {
+      peekQueueTrack(state, 1)
     }
   }
 
@@ -581,7 +601,11 @@ private fun CarSwipeableArtwork(
     beyondViewportPageCount = 1,
   ) { page ->
     val relative = page - syncedPage
-    val previewTrack = peekQueueTrack(state, relative)
+    val previewTrack = when (relative) {
+      0 -> state.currentTrack
+      1 -> nextPreview
+      else -> peekQueueTrack(state, relative)
+    }
     Box(
       modifier = Modifier
         .fillMaxSize()

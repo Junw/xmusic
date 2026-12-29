@@ -2408,6 +2408,28 @@ class PlaybackManager(
     }
   }
 
+  fun peekNextTrackReadOnly(): MusicTrack? {
+    val s = _state.value
+    if (s.playLaterQueue.isNotEmpty()) return s.playLaterQueue.firstOrNull()
+    if (s.queue.isEmpty()) return null
+    val effMode = effectivePlayMode(s)
+    val plannedRandomIdx = if (effMode == PlayMode.RANDOM) {
+      shuffleEngine.peekNextIndex(s.queue, s.currentIndex, currentLastPlayedAtMap())
+    } else {
+      null
+    }
+    return resolveNextTrack(
+      queue = s.queue,
+      currentIndex = s.currentIndex,
+      currentTrack = s.currentTrack,
+      isPlayingPlayLater = s.isPlayingPlayLater,
+      playLaterQueue = s.playLaterQueue,
+      playMode = effMode,
+      fromTrackEnd = false,
+      plannedRandomIndex = plannedRandomIdx,
+    )?.track
+  }
+
   fun playNext(fromTrackEnd: Boolean = false) {
     val s = _state.value
     reportRadioImplicitFeedback(s.currentTrack, fromTrackEnd = fromTrackEnd)

@@ -20,7 +20,12 @@ import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.car.searchCarPlaylists
 import com.startips.xmusic.data.musicsdk.common.LeaderboardItem
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
+import com.startips.xmusic.data.musicsdk.common.SongListDetailInfo
+import com.startips.xmusic.data.musicsdk.common.SongListDetailResult
 import com.startips.xmusic.data.musicsdk.common.SongListItem
+import com.startips.xmusic.data.storage.PlaylistAutoRefreshManager
+import com.startips.xmusic.data.storage.PlaylistFetchEndReason
+import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
 import com.startips.xmusic.playback.PlaybackManager
 import com.startips.xmusic.playback.PlaybackUiState
 import java.time.ZoneOffset
@@ -249,5 +254,64 @@ class CarSearchUnitTest {
     assertEquals(16, batchA.map { it.id }.toSet().size)
     assertNotEquals(batchA.map { it.id }, batchB.map { it.id })
     assertEquals(batchA.map { it.id }, pickRandomFeaturedPlaylists(pool, seed = 1001L, limit = 16).map { it.id })
+  }
+
+  @Test fun onlinePlaylistFetchReportsTruncationAndUnexpectedEmptyPages() = runBlocking {
+    val stubInfo = SongListDetailInfo(name = "Test", img = null, desc = null, author = "", playCount = null)
+    fun pageTracks(page: Int, count: Int) = (1..count).map { i ->
+      val idx = (page - 1) * count + i
+      song("kg").copy(id = "kg_$idx", songId = "$idx", name = "Song $idx")
+    }
+
+    // 1. 1200-track playlist truncated by maxPages=10 (100 per page -> 1000 fetched)
+    val truncated = fetchOnlinePlaylistFull(
+      fetchPage = { page ->
+        SongListDetailResult(
+          list = pageTracks(page, 100),
+          page = page,
+          limit = 100,
+          total = 1200,
+          source = "kg",
+          info = stubInfo,
+        )
+      },
+      maxPages = 10,
+    )
+    assertFalse(truncated.isComplete)
+    assertEquals(PlaylistFetchEndReason.TRUNCATED_MAX_PAGES, truncated.endReason)
+    assertEquals(1200, truncated.knownTotal)
+    assertEquals(10, truncated.loadedPages)
+    assertEquals(1000, truncated.tracks.size)
+
+    // 2. Page 2 unexpectedly returns empty while knownTotal=200
+    val emptyPage2 = fetchOnlinePlaylistFull(
+      fetchPage = { page ->
+        if (page == 1) {
+          SongListDetailResult(list = pageTracks(1, 100), page = 1, limit = 100, total = 200, source = "kg", info = stubInfo)
+        } else {
+          SongListDetailResult(list = emptyList(), page = 2, limit = 100, total = 200, source = "kg", info = stubInfo)
+        }
+      },
+    )
+    assertFalse(emptyPage2.isComplete)
+    assertEquals(PlaylistFetchEndReason.UNEXPECTED_EMPTY_PAGE, emptyPage2.endReason)
+
+    // 3. Complete fetch + diff checks: reorder only -> APPLY_SILENTLY; local extra track -> NEEDS_CONFIRM
+    val complete = fetchOnlinePlaylistFull(
+      fetchPage = { page ->
+        SongListDetailResult(list = pageTracks(page, 2), page = page, limit = 2, total = 2, source = "kg", info = stubInfo)
+      },
+    )
+    assertTrue(complete.isComplete)
+    val reversed = complete.tracks.reversed()
+    assertEquals(
+      PlaylistAutoRefreshManager.Companion.AutoRefreshOutcome.APPLY_SILENTLY,
+      PlaylistAutoRefreshManager.evaluateRefreshDiff(complete.tracks, reversed),
+    )
+    val withLocalExtra = complete.tracks + song("kg").copy(id = "local_extra", songId = "999", name = "Extra")
+    assertEquals(
+      PlaylistAutoRefreshManager.Companion.AutoRefreshOutcome.NEEDS_CONFIRM,
+      PlaylistAutoRefreshManager.evaluateRefreshDiff(withLocalExtra, complete.tracks),
+    )
   }
 }

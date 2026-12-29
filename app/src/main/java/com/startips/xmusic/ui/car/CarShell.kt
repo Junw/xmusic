@@ -481,9 +481,11 @@ internal fun CarArt(
 ) {
   val context = LocalContext.current
   val px = with(LocalDensity.current) { side.roundToPx().coerceIn(96, 800) }
-  val resolvedUrl = remember(url, side) {
+  val hdUrl = remember(url, side) {
     if (side >= 180.dp) resolveHdAlbumArtUrl(url, 800) else url
   }
+  var fallbackToRaw by remember(url, side) { mutableStateOf(false) }
+  val resolvedUrl = if (fallbackToRaw || hdUrl.isNullOrBlank()) url else hdUrl
   val hasUrl = !resolvedUrl.isNullOrBlank()
   val request = remember(resolvedUrl, px, crossfadeMs) {
     if (!hasUrl) null
@@ -516,6 +518,11 @@ internal fun CarArt(
       AsyncImage(
         model = request,
         contentDescription = null,
+        onError = {
+          if (!fallbackToRaw && !url.isNullOrBlank() && resolvedUrl != url) {
+            fallbackToRaw = true
+          }
+        },
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Crop,
       )

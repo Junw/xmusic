@@ -24,6 +24,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.random.Random
 import kotlin.math.roundToLong
@@ -436,21 +437,31 @@ internal object CarDailyMixStore {
 
   @Volatile private var hydrated = false
   @Volatile private var cachedTracks: CarDailyCachedTracks? = null
+  private val stateLock = Any()
+  private val bindingVersion = AtomicLong(0L)
   private val _boundPlaylist = MutableStateFlow<CarDailyBoundPlaylist?>(null)
   val boundPlaylist: StateFlow<CarDailyBoundPlaylist?> = _boundPlaylist.asStateFlow()
+
+  fun currentBindingVersion(): Long = bindingVersion.get()
 
   suspend fun ensureHydrated() {
     if (hydrated) return
     withContext(Dispatchers.IO) {
       if (hydrated) return@withContext
       val engine = AppGraph.storageEngine
-      _boundPlaylist.value = CarDailyBoundPlaylist.fromJsonString(
+      val loadedBound = CarDailyBoundPlaylist.fromJsonString(
         runCatching { engine.getItem(KEY_BOUND_PLAYLIST) }.getOrNull(),
       )
-      cachedTracks = CarDailyCachedTracks.fromJsonString(
+      val loadedCache = CarDailyCachedTracks.fromJsonString(
         runCatching { engine.getItem(KEY_DAILY_CACHE) }.getOrNull(),
       )
-      hydrated = true
+      synchronized(stateLock) {
+        if (!hydrated) {
+          _boundPlaylist.value = loadedBound
+          cachedTracks = loadedCache
+          hydrated = true
+        }
+      }
     }
   }
 
@@ -465,16 +476,40 @@ internal object CarDailyMixStore {
     }
   }
 
-  suspend fun saveTodayTracks(
+  /**
+   * Commits fetched/synced tracks ONLY if the binding version and binding key still match
+   * what was active when the request started (prevents stale in-flight syncs from restoring
+   * an unbound or replaced playlist).
+   */
+  suspend fun commitSyncedTracks(
+    expectedVersion: Long,
+    expectedBindingKey: String,
     tracks: List<MusicTrack>,
     dateKey: String = LocalDate.now().toString(),
-    bindingKey: String = currentBindingKey(),
-  ) {
-    if (tracks.isEmpty()) return
-    val entry = CarDailyCachedTracks(dateKey = dateKey, bindingKey = bindingKey, tracks = tracks)
-    cachedTracks = entry
-    withContext(Dispatchers.IO) {
-      runCatching { AppGraph.storageEngine.setItem(KEY_DAILY_CACHE, entry.toJsonString()) }
+    updatedName: String? = null,
+  ): Boolean {
+    if (tracks.isEmpty()) return false
+    val updatedBinding: CarDailyBoundPlaylist?
+    val entry: CarDailyCachedTracks
+    synchronized(stateLock) {
+      if (bindingVersion.get() != expectedVersion || currentBindingKey() != expectedBindingKey) {
+        return false
+      }
+      val curBound = _boundPlaylist.value
+      updatedBinding = if (curBound != null && !updatedName.isNullOrBlank() && updatedName != curBound.name) {
+        curBound.copy(name = updatedName).also { _boundPlaylist.value = it }
+      } else {
+        null
+      }
+      entry = CarDailyCachedTracks(dateKey = dateKey, bindingKey = expectedBindingKey, tracks = tracks)
+      cachedTracks = entry
+    }
+    val pairs = buildList {
+      if (updatedBinding != null) add(KEY_BOUND_PLAYLIST to updatedBinding.toJsonString())
+      add(KEY_DAILY_CACHE to entry.toJsonString())
+    }
+    return withContext(Dispatchers.IO) {
+      runCatching { AppGraph.storageEngine.multiSet(pairs) }.isSuccess
     }
   }
 
@@ -482,26 +517,34 @@ internal object CarDailyMixStore {
     binding: CarDailyBoundPlaylist,
     tracks: List<MusicTrack>,
     dateKey: String = LocalDate.now().toString(),
-  ) {
-    hydrated = true
-    _boundPlaylist.value = binding
+  ): Boolean {
     val entry = CarDailyCachedTracks(dateKey = dateKey, bindingKey = binding.bindingKey, tracks = tracks)
-    cachedTracks = entry
-    withContext(Dispatchers.IO) {
-      runCatching { AppGraph.storageEngine.setItem(KEY_BOUND_PLAYLIST, binding.toJsonString()) }
-      if (tracks.isNotEmpty()) {
-        runCatching { AppGraph.storageEngine.setItem(KEY_DAILY_CACHE, entry.toJsonString()) }
-      }
+    synchronized(stateLock) {
+      hydrated = true
+      bindingVersion.incrementAndGet()
+      _boundPlaylist.value = binding
+      cachedTracks = if (tracks.isNotEmpty()) entry else null
+    }
+    val pairs = buildList {
+      add(KEY_BOUND_PLAYLIST to binding.toJsonString())
+      if (tracks.isNotEmpty()) add(KEY_DAILY_CACHE to entry.toJsonString())
+    }
+    return withContext(Dispatchers.IO) {
+      runCatching { AppGraph.storageEngine.multiSet(pairs) }.isSuccess
     }
   }
 
-  suspend fun clearBinding() {
-    hydrated = true
-    _boundPlaylist.value = null
-    cachedTracks = null
-    withContext(Dispatchers.IO) {
-      runCatching { AppGraph.storageEngine.removeItem(KEY_BOUND_PLAYLIST) }
-      runCatching { AppGraph.storageEngine.removeItem(KEY_DAILY_CACHE) }
+  suspend fun clearBinding(): Boolean {
+    synchronized(stateLock) {
+      hydrated = true
+      bindingVersion.incrementAndGet()
+      _boundPlaylist.value = null
+      cachedTracks = null
+    }
+    return withContext(Dispatchers.IO) {
+      val r1 = runCatching { AppGraph.storageEngine.removeItem(KEY_BOUND_PLAYLIST) }.isSuccess
+      val r2 = runCatching { AppGraph.storageEngine.removeItem(KEY_DAILY_CACHE) }.isSuccess
+      r1 && r2
     }
   }
 
@@ -517,14 +560,20 @@ internal object CarDailyMixStore {
 
   suspend fun syncBoundDailyPlaylistIfDueToday() {
     ensureHydrated()
+    val version = currentBindingVersion()
     val bound = _boundPlaylist.value ?: return
     val todayKey = LocalDate.now().toString()
     if (peekFreshTracksForToday(todayKey) != null) return
     runCatching {
       val (resolvedName, tracks) = fetchBoundPlaylistTracks(bound)
       if (tracks.isNotEmpty()) {
-        val updatedBinding = if (resolvedName != bound.name) bound.copy(name = resolvedName) else bound
-        saveBindingAndTracks(updatedBinding, tracks, dateKey = todayKey)
+        commitSyncedTracks(
+          expectedVersion = version,
+          expectedBindingKey = bound.bindingKey,
+          tracks = tracks,
+          dateKey = todayKey,
+          updatedName = resolvedName,
+        )
       }
     }
   }

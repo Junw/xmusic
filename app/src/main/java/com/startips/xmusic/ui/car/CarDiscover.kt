@@ -74,15 +74,42 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
+private data class SourcePlaylistState(
+  val items: List<SongListItem> = emptyList(),
+  val loadedPage: Int = 0,
+  val hasMore: Boolean = true,
+  val failed: Boolean = false,
+)
+
 private data class MultiDiscoverState(
+  val playlistBySource: Map<String, SourcePlaylistState> = emptyMap(),
+  val boardsBySource: Map<String, List<LeaderboardItem>> = emptyMap(),
+  val hotTracksBySource: Map<String, List<MusicTrack>> = emptyMap(),
   val playlists: List<SongListItem> = emptyList(),
-  val playlistsPage: Int = 1,
-  val hasMorePlaylists: Boolean = true,
   val hotTracks: List<MusicTrack> = emptyList(),
   val boards: List<LeaderboardItem> = emptyList(),
   val loading: Boolean = true,
   val failed: Boolean = false,
-)
+) {
+  fun hasMorePlaylistsFor(activeSources: List<String>, onlySource: String?): Boolean {
+    if (!onlySource.isNullOrBlank()) {
+      return playlistBySource[onlySource]?.hasMore ?: true
+    }
+    return activeSources.any { playlistBySource[it]?.hasMore ?: true }
+  }
+}
+
+private fun MultiDiscoverState.rebuilt(orderedSources: List<String>): MultiDiscoverState {
+  val sourceOrder = (orderedSources + playlistBySource.keys).distinct()
+  val mergedPlaylists = interleaveUniquePlaylists(sourceOrder.map { playlistBySource[it]?.items.orEmpty() })
+  val mergedBoards = pickDiverseBoards(orderedSources.map { boardsBySource[it].orEmpty() }, maxCount = 12)
+  val mergedHot = interleaveUniqueTracks(orderedSources.map { hotTracksBySource[it].orEmpty().take(12) }, limit = 16)
+  return copy(
+    playlists = mergedPlaylists,
+    boards = mergedBoards,
+    hotTracks = mergedHot,
+  )
+}
 
 private val CHART_CARD_TINTS = listOf(
   Color(0xFF3E8CA6),
@@ -129,159 +156,186 @@ internal fun CarDiscover(
   var discover by remember(activeSources, retry) { mutableStateOf(MultiDiscoverState()) }
   var loadingMorePlaylists by remember(activeSources, retry) { mutableStateOf(false) }
 
-  // Multi-platform SWR discovery loader: uses fresh disk/memory cache directly when available
-  // (0 network calls), and limits concurrent refreshes via withCarSearchPermit to avoid 8295 IO storms.
+  // Per-platform, per-section SWR discovery loader:
+  // - Checks cache freshness independently for each (platform, section)
+  // - Renders cached items immediately and updates progressively as each fast source returns
+  // - Preserves existing cached data for any source that times out or fails
   LaunchedEffect(activeSources, retry) {
     val cache = AppGraph.browseCacheRepository
     val forceRefresh = retry > 0
 
-    // 1. Instant warm-start from disk/memory cache across sources (including hot tracks)
-    val plLookups = activeSources.map { src ->
-      src to runCatching { cache.readCachedSongList(src, "") }.getOrNull()
+    val plLookups = activeSources.associateWith { src ->
+      runCatching { cache.readCachedSongList(src, "") }.getOrNull()
     }
-    val boardLookups = activeSources.map { src ->
-      src to runCatching { cache.readCachedLeaderboards(src) }.getOrNull()
+    val boardLookups = activeSources.associateWith { src ->
+      runCatching { cache.readCachedLeaderboards(src) }.getOrNull()
     }
-    val warmPlaylists = interleaveUniquePlaylists(plLookups.map { it.second?.data?.list.orEmpty() })
-    val warmBoards = pickDiverseBoards(boardLookups.map { it.second?.data.orEmpty() }, maxCount = 12)
-    val warmHotLookups = boardLookups.mapNotNull { (src, lookup) ->
-      val list = lookup?.data.orEmpty()
+    val warmHotLookups = activeSources.associateWith { src ->
+      val list = boardLookups[src]?.data.orEmpty()
       val hotBoard = list.firstOrNull {
         it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
       } ?: list.firstOrNull()
-      hotBoard?.let { src to runCatching { cache.readCachedLeaderboardDetail(src, it.bangId) }.getOrNull() }
-    }
-    val warmHotTracks = interleaveUniqueTracks(
-      warmHotLookups.map { it.second?.data?.list.orEmpty().take(12) },
-      limit = 16,
-    )
-
-    val playlistsFresh = !forceRefresh && warmPlaylists.isNotEmpty() && plLookups.any { it.second?.isStale == false }
-    val boardsFresh = !forceRefresh && warmBoards.isNotEmpty() && boardLookups.any { it.second?.isStale == false }
-    val hotFresh = !forceRefresh && warmHotTracks.isNotEmpty() && warmHotLookups.any { it.second?.isStale == false }
-
-    if (warmPlaylists.isNotEmpty() || warmBoards.isNotEmpty() || warmHotTracks.isNotEmpty()) {
-      discover = discover.copy(
-        playlists = warmPlaylists,
-        boards = warmBoards,
-        hotTracks = warmHotTracks,
-        loading = !(playlistsFresh && boardsFresh && hotFresh),
-      )
-    }
-    if (playlistsFresh && boardsFresh && hotFresh) {
-      return@LaunchedEffect
+      hotBoard?.let { runCatching { cache.readCachedLeaderboardDetail(src, it.bangId) }.getOrNull() }
     }
 
-    // 2. Refresh only missing or stale sections using bounded concurrency
+    val initialPlaylists = activeSources.associateWith { src ->
+      val cached = plLookups[src]?.data
+      if (cached != null && cached.list.isNotEmpty()) {
+        SourcePlaylistState(
+          items = cached.list,
+          loadedPage = cached.loadedPage.coerceAtLeast(1),
+          hasMore = cached.hasMore,
+        )
+      } else {
+        SourcePlaylistState()
+      }
+    }
+    val initialBoards = activeSources.associateWith { src -> boardLookups[src]?.data.orEmpty() }
+    val initialHot = activeSources.associateWith { src -> warmHotLookups[src]?.data?.list.orEmpty().take(12) }
+
+    val stalePlaylistSources = activeSources.filter { src ->
+      val lookup = plLookups[src]
+      forceRefresh || lookup == null || lookup.isStale || lookup.data.list.isEmpty()
+    }
+    val staleBoardSources = activeSources.filter { src ->
+      val lookup = boardLookups[src]
+      forceRefresh || lookup == null || lookup.isStale || lookup.data.isEmpty()
+    }
+    val staleHotSources = activeSources.filter { src ->
+      val lookup = warmHotLookups[src]
+      forceRefresh || lookup == null || lookup.isStale || lookup.data.list.isEmpty()
+    }
+
+    val allFresh = stalePlaylistSources.isEmpty() && staleBoardSources.isEmpty() && staleHotSources.isEmpty()
+    discover = discover.copy(
+      playlistBySource = initialPlaylists,
+      boardsBySource = initialBoards,
+      hotTracksBySource = initialHot,
+      loading = !allFresh,
+      failed = false,
+    ).rebuilt(activeSources)
+
+    if (allFresh) return@LaunchedEffect
+
     try {
       coroutineScope {
-        val plDeferred: List<Deferred<List<SongListItem>>>? =
-          if (playlistsFresh) null else activeSources.map { src ->
-            async {
-              try {
-                withCarSearchPermit { cache.fetchSongListPage(src, "", 1).list }
-              } catch (ce: CancellationException) {
-                throw ce
-              } catch (_: Exception) {
-                emptyList()
+        stalePlaylistSources.forEach { src ->
+          launch {
+            try {
+              val fetched = withCarSearchPermit { cache.fetchSongListPage(src, "", 1) }
+              if (fetched.list.isNotEmpty()) {
+                val nextMap = discover.playlistBySource.toMutableMap()
+                nextMap[src] = SourcePlaylistState(
+                  items = fetched.list,
+                  loadedPage = fetched.loadedPage.coerceAtLeast(1),
+                  hasMore = fetched.hasMore,
+                  failed = false,
+                )
+                discover = discover.copy(playlistBySource = nextMap, failed = false).rebuilt(activeSources)
               }
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (_: Exception) {
+              val nextMap = discover.playlistBySource.toMutableMap()
+              val prev = nextMap[src] ?: SourcePlaylistState()
+              nextMap[src] = prev.copy(failed = true)
+              discover = discover.copy(playlistBySource = nextMap)
             }
           }
-        val boardDeferred: List<Deferred<Pair<String, List<LeaderboardItem>>>>? =
-          if (boardsFresh) null else activeSources.map { src ->
-            async {
-              try {
-                src to withCarSearchPermit { cache.fetchLeaderboards(src) }
-              } catch (ce: CancellationException) {
-                throw ce
-              } catch (_: Exception) {
-                src to emptyList()
+        }
+
+        val boardAndHotSources = (staleBoardSources + staleHotSources).distinct()
+        boardAndHotSources.forEach { src ->
+          launch {
+            try {
+              val boardsForSrc = if (src in staleBoardSources) {
+                val fetchedBoards = withCarSearchPermit { cache.fetchLeaderboards(src) }
+                if (fetchedBoards.isNotEmpty()) {
+                  val nextBoards = discover.boardsBySource.toMutableMap()
+                  nextBoards[src] = fetchedBoards
+                  discover = discover.copy(boardsBySource = nextBoards, failed = false).rebuilt(activeSources)
+                  fetchedBoards
+                } else {
+                  discover.boardsBySource[src].orEmpty()
+                }
+              } else {
+                discover.boardsBySource[src].orEmpty()
               }
+
+              if (src in staleHotSources) {
+                val hotBoard = boardsForSrc.firstOrNull {
+                  it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
+                } ?: boardsForSrc.firstOrNull()
+                if (hotBoard != null) {
+                  val hotList = withCarSearchPermit { cache.fetchLeaderboardDetail(src, hotBoard.bangId).list.take(12) }
+                  if (hotList.isNotEmpty()) {
+                    val nextHot = discover.hotTracksBySource.toMutableMap()
+                    nextHot[src] = hotList
+                    discover = discover.copy(hotTracksBySource = nextHot).rebuilt(activeSources)
+                  }
+                }
+              }
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (_: Exception) {
+              // Preserve previously cached boards/hot tracks for this source
             }
           }
-
-        val freshPlaylists = plDeferred?.awaitAll()?.let(::interleaveUniquePlaylists).orEmpty()
-        val boardPairs = boardDeferred?.awaitAll() ?: boardLookups.map { it.first to it.second?.data.orEmpty() }
-        val freshBoards = if (boardsFresh) discover.boards else pickDiverseBoards(boardPairs.map { it.second }, maxCount = 12)
-
-        discover = discover.copy(
-          playlists = freshPlaylists.ifEmpty { discover.playlists },
-          boards = freshBoards.ifEmpty { discover.boards },
-          loading = !hotFresh && (freshPlaylists.isEmpty() && freshBoards.isEmpty() && discover.playlists.isEmpty()),
-          failed = freshPlaylists.isEmpty() && freshBoards.isEmpty() && discover.playlists.isEmpty(),
-        )
-
-        if (!hotFresh) {
-          val hotTrackBatches = boardPairs.mapNotNull { (src, list) ->
-            val hotBoard = list.firstOrNull {
-              it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
-            } ?: list.firstOrNull()
-            hotBoard?.let { src to it.bangId }
-          }.take(3).map { (src, bangId) ->
-            async {
-              try {
-                withCarSearchPermit { cache.fetchLeaderboardDetail(src, bangId).list.take(12) }
-              } catch (ce: CancellationException) {
-                throw ce
-              } catch (_: Exception) {
-                emptyList()
-              }
-            }
-          }.awaitAll()
-
-          val mergedHotTracks = interleaveUniqueTracks(hotTrackBatches, limit = 16)
-          discover = discover.copy(
-            hotTracks = mergedHotTracks.ifEmpty { discover.hotTracks },
-            loading = false,
-          )
-        } else {
-          discover = discover.copy(loading = false)
         }
       }
+      discover = discover.copy(
+        loading = false,
+        failed = discover.playlists.isEmpty() && discover.boards.isEmpty(),
+      )
     } catch (ce: CancellationException) {
       throw ce
     } catch (_: Exception) {
-      discover = discover.copy(loading = false, failed = discover.playlists.isEmpty())
+      discover = discover.copy(loading = false, failed = discover.playlists.isEmpty() && discover.boards.isEmpty())
     }
   }
 
   fun loadNextPlaylistPage(onlySource: String? = null) {
     if (loadingMorePlaylists) return
-    val targetSources = if (!onlySource.isNullOrBlank()) listOf(onlySource) else activeSources
-    if (onlySource.isNullOrBlank() && !discover.hasMorePlaylists) return
-    loadingMorePlaylists = true
-    val nextPage = if (onlySource.isNullOrBlank()) discover.playlistsPage + 1 else {
-      val existingCount = discover.playlists.count { it.source.equals(onlySource, ignoreCase = true) }
-      (existingCount / 20) + 1
+    val candidateSources = if (!onlySource.isNullOrBlank()) listOf(onlySource) else activeSources
+    val targetSources = candidateSources.filter { src ->
+      discover.playlistBySource[src]?.hasMore ?: true
     }
+    if (targetSources.isEmpty()) return
+    loadingMorePlaylists = true
     val cache = AppGraph.browseCacheRepository
     scope.launch {
       try {
-        val batches = coroutineScope {
-          targetSources.map { src ->
-            async {
+        coroutineScope {
+          targetSources.forEach { src ->
+            launch {
+              val prev = discover.playlistBySource[src] ?: SourcePlaylistState()
+              val nextPage = (prev.loadedPage.coerceAtLeast(0)) + 1
               try {
-                withCarSearchPermit { cache.fetchSongListPage(src, "", nextPage).list }
+                val fetched = withCarSearchPermit { cache.fetchSongListPage(src, "", nextPage) }
+                val mergedItems = if (fetched.list.size >= prev.items.size && fetched.loadedPage >= prev.loadedPage) {
+                  fetched.list
+                } else {
+                  val seen = prev.items.mapTo(HashSet()) { "${it.source}|${it.id}" }
+                  prev.items + fetched.list.filter { seen.add("${it.source}|${it.id}") }
+                }
+                val nextMap = discover.playlistBySource.toMutableMap()
+                nextMap[src] = SourcePlaylistState(
+                  items = mergedItems,
+                  loadedPage = fetched.loadedPage.coerceAtLeast(nextPage),
+                  hasMore = fetched.hasMore && mergedItems.size > prev.items.size,
+                  failed = false,
+                )
+                discover = discover.copy(playlistBySource = nextMap).rebuilt(activeSources)
               } catch (ce: CancellationException) {
                 throw ce
               } catch (_: Exception) {
-                emptyList()
+                val nextMap = discover.playlistBySource.toMutableMap()
+                nextMap[src] = prev.copy(failed = true)
+                discover = discover.copy(playlistBySource = nextMap)
               }
             }
-          }.awaitAll()
+          }
         }
-        val freshInterleaved = interleaveUniquePlaylists(batches)
-        val existingKeys = discover.playlists.mapTo(HashSet()) { "${it.source}|${it.id}" }
-        val existingNames = discover.playlists.mapTo(HashSet()) { it.name.trim().lowercase() }
-        val newlyAdded = freshInterleaved.filter { item ->
-          existingKeys.add("${item.source}|${item.id}") &&
-            (item.name.isBlank() || existingNames.add(item.name.trim().lowercase()))
-        }
-        discover = discover.copy(
-          playlists = discover.playlists + newlyAdded,
-          playlistsPage = if (onlySource.isNullOrBlank() && newlyAdded.isNotEmpty()) nextPage else discover.playlistsPage,
-          hasMorePlaylists = if (onlySource.isNullOrBlank()) newlyAdded.isNotEmpty() else discover.hasMorePlaylists,
-        )
       } finally {
         loadingMorePlaylists = false
       }
@@ -376,7 +430,7 @@ internal fun CarDiscover(
             repeat(5 - rowItems.size) { Spacer(Modifier.weight(1f)) }
           }
         }
-        if (discover.hasMorePlaylists || playlistPlatformFilter != null) {
+        if (discover.hasMorePlaylistsFor(activeSources, playlistPlatformFilter)) {
           item(key = "all_playlists_load_more") {
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
               CarPill(
@@ -482,7 +536,7 @@ internal fun CarDiscover(
               CarText(stringResource(R.string.car_shell_featured), 21, bold = true, modifier = Modifier.weight(1f))
               CarPill(stringResource(R.string.car_discover_daily_refresh), false) {
                 playlistShuffleSeed = System.currentTimeMillis()
-                if (discover.playlists.size < 24 && discover.hasMorePlaylists && !loadingMorePlaylists) {
+                if (discover.playlists.size < 24 && discover.hasMorePlaylistsFor(activeSources, null) && !loadingMorePlaylists) {
                   loadNextPlaylistPage()
                 }
               }
@@ -507,7 +561,7 @@ internal fun CarDiscover(
                   }
                 }
               }
-              if (discover.hasMorePlaylists) {
+              if (discover.hasMorePlaylistsFor(activeSources, null)) {
                 item(key = "load_more_playlists") {
                   Column(
                     Modifier
@@ -715,7 +769,9 @@ private fun CarDailyRecommendView(
 
   LaunchedEffect(todayKey, bound?.bindingKey, refreshSeq) {
     CarDailyMixStore.ensureHydrated()
+    val requestVersion = CarDailyMixStore.currentBindingVersion()
     val currentBound = CarDailyMixStore.boundPlaylist.value
+    val expectedKey = CarDailyMixStore.currentBindingKey()
     val forceRefresh = refreshSeq > 0
     if (!forceRefresh) {
       val fresh = CarDailyMixStore.peekFreshTracksForToday(todayKey)
@@ -732,13 +788,20 @@ private fun CarDailyRecommendView(
       if (currentBound != null) {
         val (resolvedName, freshTracks) = CarDailyMixStore.fetchBoundPlaylistTracks(currentBound)
         if (freshTracks.isNotEmpty()) {
-          val updated = if (resolvedName != currentBound.name) currentBound.copy(name = resolvedName) else currentBound
-          CarDailyMixStore.saveBindingAndTracks(updated, freshTracks, dateKey = todayKey)
-          tracks = freshTracks
-          if (forceRefresh) {
-            snackbar?.show(resources.getString(R.string.car_library_refreshed, updated.name, freshTracks.size))
+          val committed = CarDailyMixStore.commitSyncedTracks(
+            expectedVersion = requestVersion,
+            expectedBindingKey = expectedKey,
+            tracks = freshTracks,
+            dateKey = todayKey,
+            updatedName = resolvedName,
+          )
+          if (committed) {
+            tracks = freshTracks
+            if (forceRefresh) {
+              snackbar?.show(resources.getString(R.string.car_library_refreshed, resolvedName, freshTracks.size))
+            }
           }
-        } else {
+        } else if (CarDailyMixStore.currentBindingVersion() == requestVersion) {
           failed = tracks.isEmpty()
           if (forceRefresh) snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
         }
@@ -752,23 +815,34 @@ private fun CarDailyRecommendView(
           if (forceRefresh && fallbackHotTracks.size > 1) fallbackHotTracks.shuffled() else fallbackHotTracks
         }
         if (resolved.isNotEmpty()) {
-          CarDailyMixStore.saveTodayTracks(resolved, dateKey = todayKey)
-          tracks = resolved
-        } else {
+          val committed = CarDailyMixStore.commitSyncedTracks(
+            expectedVersion = requestVersion,
+            expectedBindingKey = expectedKey,
+            tracks = resolved,
+            dateKey = todayKey,
+          )
+          if (committed) {
+            tracks = resolved
+          }
+        } else if (CarDailyMixStore.currentBindingVersion() == requestVersion) {
           failed = tracks.isEmpty()
         }
       }
     } catch (ce: CancellationException) {
       throw ce
     } catch (_: Exception) {
-      if (currentBound == null && fallbackHotTracks.isNotEmpty() && tracks.isEmpty()) {
-        tracks = fallbackHotTracks
-      } else {
-        failed = tracks.isEmpty()
-        if (forceRefresh) snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
+      if (CarDailyMixStore.currentBindingVersion() == requestVersion) {
+        if (currentBound == null && fallbackHotTracks.isNotEmpty() && tracks.isEmpty()) {
+          tracks = fallbackHotTracks
+        } else {
+          failed = tracks.isEmpty()
+          if (forceRefresh) snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
+        }
       }
     } finally {
-      loading = false
+      if (CarDailyMixStore.currentBindingVersion() == requestVersion) {
+        loading = false
+      }
     }
   }
 
@@ -778,13 +852,17 @@ private fun CarDailyRecommendView(
       onBound = { binding, fetchedTracks ->
         showBindDialog = false
         scope.launch {
-          CarDailyMixStore.saveBindingAndTracks(binding, fetchedTracks, dateKey = todayKey)
-          tracks = fetchedTracks
-          failed = false
-          loading = false
-          snackbar?.show(
-            resources.getString(R.string.car_discover_daily_bind_success, binding.name, fetchedTracks.size),
-          )
+          val saved = CarDailyMixStore.saveBindingAndTracks(binding, fetchedTracks, dateKey = todayKey)
+          if (saved) {
+            tracks = fetchedTracks
+            failed = false
+            loading = false
+            snackbar?.show(
+              resources.getString(R.string.car_discover_daily_bind_success, binding.name, fetchedTracks.size),
+            )
+          } else {
+            snackbar?.show(resources.getString(R.string.car_library_import_failed))
+          }
         }
       },
       onUnbind = {

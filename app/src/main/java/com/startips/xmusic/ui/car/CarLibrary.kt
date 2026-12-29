@@ -43,9 +43,9 @@ import com.startips.xmusic.data.backup.BackupRepository
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.data.stats.ListeningStatsRepository
+import com.startips.xmusic.data.storage.PlaylistAutoRefreshManager
 import com.startips.xmusic.data.storage.UserPlaylistInfo
 import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
-import com.startips.xmusic.data.storage.fetchOnlinePlaylistTracks
 import com.startips.xmusic.data.storage.normalizePlaylistSourceListId
 import com.startips.xmusic.playback.PlaybackUiState
 import com.startips.xmusic.ui.components.list.sourceDisplayNameRes
@@ -355,6 +355,8 @@ internal fun CarLibrary(
   var searching by rememberSaveable { mutableStateOf(false) }
   var showImportDialog by remember { mutableStateOf(false) }
   var manualRefreshing by remember { mutableStateOf(false) }
+  var pendingOverwrite by remember { mutableStateOf<Pair<UserPlaylistInfo, List<MusicTrack>>?>(null) }
+  var pendingOverwriteStats by remember { mutableStateOf<Pair<Int, Int>>(0 to 0) }
   var refreshTick by remember { mutableIntStateOf(0) }
 
   val labels = listOf(
@@ -410,22 +412,47 @@ internal fun CarLibrary(
     manualRefreshing = true
     scope.launch {
       try {
-        val freshTracks = if (src == ListeningStatsRepository.SOURCE_STATS) {
+        val isStats = src == ListeningStatsRepository.SOURCE_STATS
+        val freshTracks = if (isStats) {
           withContext(Dispatchers.Default) {
             AppGraph.listeningStatsRepository.resolveTracksForStatsPlaylist(sid)
           }
         } else {
           val sdk = AppGraph.musicSdkRegistry.get(src)
             ?: throw IllegalStateException("Unsupported source: $src")
-          fetchOnlinePlaylistTracks(fetchPage = { page -> sdk.getSongListDetail(sid, page) })
+          val fetched = fetchOnlinePlaylistFull(fetchPage = { page -> sdk.getSongListDetail(sid, page) })
+          if (!fetched.isComplete) {
+            snackbar?.show(resources.getString(R.string.car_library_refresh_incomplete))
+            return@launch
+          }
+          fetched.tracks
         }
         if (freshTracks.isEmpty()) {
           snackbar?.show(resources.getString(R.string.car_library_refresh_failed))
-        } else {
-          repo.updateOnlinePlaylistTracks(pl.id, freshTracks)
-          AppGraph.playlistAutoRefreshManager.clearPendingUpdate(pl.id)
-          refreshTick++
-          snackbar?.show(resources.getString(R.string.car_library_refreshed, pl.name, freshTracks.size))
+          return@launch
+        }
+        if (repo.userPlaylists.value.none { it.id == pl.id }) return@launch
+        val existing = repo.getTracksSnapshot(pl.id)
+        when (PlaylistAutoRefreshManager.evaluateRefreshDiff(existing, freshTracks, allowSilentRemoval = isStats)) {
+          PlaylistAutoRefreshManager.Companion.AutoRefreshOutcome.NO_CHANGE -> {
+            repo.touchPlaylistUpdateTime(pl.id)
+            AppGraph.playlistAutoRefreshManager.clearPendingUpdate(pl.id)
+            snackbar?.show(resources.getString(R.string.car_library_refresh_up_to_date, pl.name))
+          }
+          PlaylistAutoRefreshManager.Companion.AutoRefreshOutcome.APPLY_SILENTLY -> {
+            repo.updateOnlinePlaylistTracks(pl.id, freshTracks)
+            AppGraph.playlistAutoRefreshManager.clearPendingUpdate(pl.id)
+            refreshTick++
+            snackbar?.show(resources.getString(R.string.car_library_refreshed, pl.name, freshTracks.size))
+          }
+          PlaylistAutoRefreshManager.Companion.AutoRefreshOutcome.NEEDS_CONFIRM -> {
+            val existingIds = existing.mapTo(HashSet()) { it.id }
+            val freshIds = freshTracks.mapTo(HashSet()) { it.id }
+            val addedCount = freshTracks.count { it.id !in existingIds }
+            val removedCount = existing.count { it.id !in freshIds }
+            pendingOverwrite = pl to freshTracks
+            pendingOverwriteStats = addedCount to removedCount
+          }
         }
       } catch (ce: CancellationException) {
         throw ce
@@ -435,6 +462,46 @@ internal fun CarLibrary(
         manualRefreshing = false
       }
     }
+  }
+
+  val overwritePair = pendingOverwrite
+  if (overwritePair != null) {
+    val (targetPl, freshTracks) = overwritePair
+    val (addedCount, removedCount) = pendingOverwriteStats
+    AlertDialog(
+      onDismissRequest = { pendingOverwrite = null },
+      title = { Text(stringResource(R.string.car_library_refresh_confirm_title)) },
+      text = {
+        Text(
+          stringResource(
+            R.string.car_library_refresh_confirm_body,
+            targetPl.name,
+            addedCount,
+            removedCount,
+          ),
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            pendingOverwrite = null
+            if (repo.userPlaylists.value.any { it.id == targetPl.id }) {
+              repo.updateOnlinePlaylistTracks(targetPl.id, freshTracks)
+              AppGraph.playlistAutoRefreshManager.clearPendingUpdate(targetPl.id)
+              refreshTick++
+              snackbar?.show(resources.getString(R.string.car_library_refreshed, targetPl.name, freshTracks.size))
+            }
+          },
+        ) {
+          Text(stringResource(R.string.common_confirm))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingOverwrite = null }) {
+          Text(stringResource(R.string.car_shell_close))
+        }
+      },
+    )
   }
 
   if (showImportDialog) {

@@ -992,10 +992,23 @@ class PlaylistRepository(
   }
 }
 
+internal enum class PlaylistFetchEndReason {
+  COMPLETE,
+  TRUNCATED_MAX_PAGES,
+  TRUNCATED_MAX_TRACKS,
+  UNEXPECTED_EMPTY_PAGE,
+  LOOP_DETECTED,
+}
+
 internal data class OnlinePlaylistFetchResult(
   val info: SongListDetailInfo?,
   val tracks: List<MusicTrack>,
-)
+  val knownTotal: Int = 0,
+  val loadedPages: Int = 0,
+  val endReason: PlaylistFetchEndReason = PlaylistFetchEndReason.COMPLETE,
+) {
+  val isComplete: Boolean get() = endReason == PlaylistFetchEndReason.COMPLETE
+}
 
 internal fun normalizePlaylistSourceListId(
   source: String,
@@ -1022,9 +1035,12 @@ internal suspend fun fetchOnlinePlaylistFull(
   val all = ArrayList<MusicTrack>()
   var firstInfo: SongListDetailInfo? = null
   var knownTotal = 0
+  var loadedPages = 0
+  var endReason = PlaylistFetchEndReason.COMPLETE
   var page = 1
   while (page <= maxPages && all.size < maxTracks) {
     val res = fetchPage(page)
+    loadedPages = page
     if (page == 1) {
       firstInfo = res.info
     }
@@ -1032,10 +1048,14 @@ internal suspend fun fetchOnlinePlaylistFull(
       knownTotal = res.total
     }
     val before = all.size
+    var hitMaxTracks = false
     for (track in res.list) {
       if (seen.add(track.id)) {
         all.add(track)
-        if (all.size >= maxTracks) break
+        if (all.size >= maxTracks) {
+          hitMaxTracks = true
+          break
+        }
       }
     }
     val addedThisPage = all.size - before
@@ -1046,14 +1066,44 @@ internal suspend fun fetchOnlinePlaylistFull(
     } else {
       res.list.size < pageLimit
     }
-    val reachedEnd = res.list.isEmpty() ||
-      addedThisPage == 0 ||
-      reachedByCount ||
-      (page > 1 && res.page == 1)
-    if (reachedEnd) break
+
+    if (hitMaxTracks && (knownTotal == 0 || all.size < knownTotal)) {
+      endReason = PlaylistFetchEndReason.TRUNCATED_MAX_TRACKS
+      break
+    }
+    if (reachedByCount) {
+      endReason = PlaylistFetchEndReason.COMPLETE
+      break
+    }
+    if (res.list.isEmpty()) {
+      endReason = if (page > 1 && (knownTotal == 0 || all.size < knownTotal)) {
+        PlaylistFetchEndReason.UNEXPECTED_EMPTY_PAGE
+      } else {
+        PlaylistFetchEndReason.COMPLETE
+      }
+      break
+    }
+    if (addedThisPage == 0 || (page > 1 && res.page == 1)) {
+      endReason = if (knownTotal > 0 && all.size < knownTotal) {
+        PlaylistFetchEndReason.LOOP_DETECTED
+      } else {
+        PlaylistFetchEndReason.COMPLETE
+      }
+      break
+    }
+    if (page == maxPages) {
+      endReason = PlaylistFetchEndReason.TRUNCATED_MAX_PAGES
+      break
+    }
     page += 1
   }
-  return OnlinePlaylistFetchResult(info = firstInfo, tracks = all)
+  return OnlinePlaylistFetchResult(
+    info = firstInfo,
+    tracks = all,
+    knownTotal = knownTotal,
+    loadedPages = loadedPages,
+    endReason = endReason,
+  )
 }
 
 internal suspend fun fetchOnlinePlaylistTracks(
