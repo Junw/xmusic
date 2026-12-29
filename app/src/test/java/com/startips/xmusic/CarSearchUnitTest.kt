@@ -241,7 +241,7 @@ class CarSearchUnitTest {
 
   @Test fun shufflesFeaturedPlaylistsDeterministicallyBySeed() {
     val pool = (1..24).map { i ->
-      SongListItem(id = "pl_$i", name = "歌单 $i", source = "wy")
+      SongListItem(id = "pl_$i", name = "歌单 $i", author = "", img = null, playCount = null, source = "wy")
     }
     val batchA = pickRandomFeaturedPlaylists(pool, seed = 1001L, limit = 16)
     val batchB = pickRandomFeaturedPlaylists(pool, seed = 2002L, limit = 16)
