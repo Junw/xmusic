@@ -464,7 +464,10 @@ class PlaylistAutoRefreshManager(
             clearPendingUpdate(currentPl.id)
           }
           AutoRefreshOutcome.APPLY_SILENTLY -> {
-            playlistRepository.updateOnlinePlaylistTracks(currentPl.id, freshTracks, updatedTimeMs = finishedAt)
+            val updated = playlistRepository.updateOnlinePlaylistTracks(
+              currentPl.id, freshTracks, updatedTimeMs = finishedAt, expectedTracks = existing,
+            )
+            if (!updated) return
             clearPendingUpdate(currentPl.id)
             appLogRepository?.log(
               LogLevel.INFO,

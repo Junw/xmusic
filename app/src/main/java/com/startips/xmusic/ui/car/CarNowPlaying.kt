@@ -67,7 +67,6 @@ import com.startips.xmusic.data.car.peekQueueTrack
 import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
 import com.startips.xmusic.data.musicsdk.common.formatPlayTime
 import com.startips.xmusic.data.storage.AppSettings
-import com.startips.xmusic.playback.PlayMode
 import com.startips.xmusic.playback.PlaybackProgressState
 import com.startips.xmusic.playback.PlaybackUiState
 import kotlinx.coroutines.flow.drop
@@ -124,7 +123,8 @@ internal fun CarNowPlaying(
     ).coerceIn(140.dp, 356.dp)
   }
   val controlWidth = if (compact) (leftColWidth - 16.dp).coerceAtLeast(220.dp) else {
-    (side * 1.18f).coerceAtMost((leftColWidth - 24.dp).coerceAtLeast(240.dp))
+    (side * 1.18f).coerceAtLeast(if (wide) 382.dp else 330.dp)
+      .coerceAtMost((leftColWidth - 24.dp).coerceAtLeast(0.dp))
   }
   val rightColHeight = (bodyHeight - 56.dp).coerceAtLeast(180.dp)
 
@@ -593,12 +593,11 @@ private fun CarSwipeableArtwork(
       }
   }
 
-  val nextPreview = remember(state.currentTrack?.id, state.currentIndex, state.queue.size, state.playMode, state.playLaterQueue.size) {
-    if (state.playMode == PlayMode.RANDOM) {
-      AppGraph.playbackManager.peekNextTrackReadOnly()
-    } else {
-      peekQueueTrack(state, 1)
-    }
+  val nextPreview = state.playLaterQueue.firstOrNull() ?: remember(
+    state.currentTrack?.id, state.currentIndex, state.queue, state.playMode,
+    state.isPrivateRadioActive, state.isPlayingPlayLater,
+  ) {
+    AppGraph.playbackManager.peekNextTrackReadOnly()
   }
 
   VerticalPager(

@@ -86,6 +86,9 @@
   <string name="car_library_refresh_confirm_body">更新「%1$s」将新增 %2$d 首并移除 %3$d 首本地歌曲，是否继续？</string>
   <string name="car_shell_coverflow">唱片流</string>
   <string name="car_shell_exit_coverflow">返回双栏</string>
+  <string name="car_fav_failed">无法读取或保存收藏，请重试</string>
+  <string name="car_library_changed">歌单已更改，请重新刷新</string>
+  <string name="car_daily_save_failed">无法读取或保存每日推荐，请重试</string>
   <string name="car_fav_added">已加入收藏</string>
   <string name="car_fav_removed">已取消收藏</string>
   <string name="car_fav_empty_playlists">暂无收藏的歌单</string>

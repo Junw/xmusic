@@ -229,7 +229,7 @@ internal fun CarDiscover(
         stalePlaylistSources.forEach { src ->
           launch {
             try {
-              val fetched = withCarSearchPermit { cache.fetchSongListPage(src, "", 1) }
+              val fetched = withCarSearchPermit { cache.fetchSongListPage(src, "", 1, forceRefresh = forceRefresh) }
               if (fetched.list.isNotEmpty()) {
                 val nextMap = discover.playlistBySource.toMutableMap()
                 nextMap[src] = SourcePlaylistState(
@@ -256,7 +256,7 @@ internal fun CarDiscover(
           launch {
             try {
               val boardsForSrc = if (src in staleBoardSources) {
-                val fetchedBoards = withCarSearchPermit { cache.fetchLeaderboards(src) }
+                val fetchedBoards = withCarSearchPermit { cache.fetchLeaderboards(src, forceRefresh = forceRefresh) }
                 if (fetchedBoards.isNotEmpty()) {
                   val nextBoards = discover.boardsBySource.toMutableMap()
                   nextBoards[src] = fetchedBoards
@@ -274,7 +274,7 @@ internal fun CarDiscover(
                   it.name.contains("热歌") || it.name.contains("飙升") || it.name.contains("热门")
                 } ?: boardsForSrc.firstOrNull()
                 if (hotBoard != null) {
-                  val hotList = withCarSearchPermit { cache.fetchLeaderboardDetail(src, hotBoard.bangId).list.take(12) }
+                  val hotList = withCarSearchPermit { cache.fetchLeaderboardDetail(src, hotBoard.bangId, forceRefresh = forceRefresh).list.take(12) }
                   if (hotList.isNotEmpty()) {
                     val nextHot = discover.hotTracksBySource.toMutableMap()
                     nextHot[src] = hotList
@@ -350,9 +350,9 @@ internal fun CarDiscover(
   }
 
   // When filtering by a platform in "All Playlists" that wasn't fetched yet, load its page 1 on demand.
-  LaunchedEffect(showAllPlaylists, playlistPlatformFilter) {
+  LaunchedEffect(showAllPlaylists, playlistPlatformFilter, loadingMorePlaylists, discover.loading) {
     val src = playlistPlatformFilter
-    if (showAllPlaylists && !src.isNullOrBlank() && discover.playlists.none { it.source.equals(src, ignoreCase = true) }) {
+    if (showAllPlaylists && !src.isNullOrBlank() && !discover.loading && !loadingMorePlaylists && src !in discover.playlistBySource) {
       loadNextPlaylistPage(onlySource = src)
     }
   }
@@ -419,8 +419,10 @@ internal fun CarDiscover(
           }
         }
       }
-      val visiblePlaylists = remember(discover.playlists, playlistPlatformFilter, playlistSortByHeat) {
-        filterAndSortPlaylists(discover.playlists, playlistPlatformFilter, playlistSortByHeat)
+      val visiblePlaylists = remember(discover.playlistBySource, discover.playlists, playlistPlatformFilter, playlistSortByHeat) {
+        val src = playlistPlatformFilter
+        val pool = if (src.isNullOrBlank()) discover.playlists else discover.playlistBySource[src]?.items.orEmpty()
+        filterAndSortPlaylists(pool, src, playlistSortByHeat)
       }
       val playlistRows = remember(visiblePlaylists) { visiblePlaylists.chunked(5) }
       if (loadingMorePlaylists && visiblePlaylists.isEmpty()) {
@@ -660,7 +662,9 @@ internal fun CarOnlineDetailView(
   val snackbar = LocalXmusicSnackbar.current
   val resources = LocalResources.current
   val favPlaylists by CarFavoritesStore.playlists.collectAsStateWithLifecycle()
-  LaunchedEffect(Unit) { CarFavoritesStore.ensureHydrated() }
+  LaunchedEffect(Unit) {
+    if (!CarFavoritesStore.ensureHydrated()) snackbar?.show(resources.getString(R.string.car_fav_failed))
+  }
   val isPlFav = !isChart && favPlaylists.any { it.source == source && it.id == id }
   var tracks by remember(source, id, isChart) { mutableStateOf<List<MusicTrack>>(emptyList()) }
   var page by remember(source, id, isChart) { mutableIntStateOf(1) }
@@ -726,7 +730,7 @@ internal fun CarOnlineDetailView(
                 playCount = playCount,
               ),
             )
-            snackbar?.show(resources.getString(if (added) R.string.car_fav_added else R.string.car_fav_removed))
+            snackbar?.show(resources.getString(added.messageRes))
           }
         }
       }
@@ -808,18 +812,25 @@ private fun CarDailyRecommendView(
 
   var refreshSeq by remember { mutableIntStateOf(0) }
   var showBindDialog by remember { mutableStateOf(false) }
-  var tracks by remember {
+  var consumedRefresh by remember { mutableIntStateOf(0) }
+  var tracks by remember(todayKey, bound?.bindingKey) {
     mutableStateOf(CarDailyMixStore.peekFreshTracksForToday(todayKey).orEmpty())
   }
   var loading by remember { mutableStateOf(tracks.isEmpty()) }
   var failed by remember { mutableStateOf(false) }
 
   LaunchedEffect(todayKey, bound?.bindingKey, refreshSeq) {
-    CarDailyMixStore.ensureHydrated()
+    if (!CarDailyMixStore.ensureHydrated()) {
+      failed = tracks.isEmpty()
+      loading = false
+      snackbar?.show(resources.getString(R.string.car_daily_save_failed))
+      return@LaunchedEffect
+    }
     val requestVersion = CarDailyMixStore.currentBindingVersion()
     val currentBound = CarDailyMixStore.boundPlaylist.value
     val expectedKey = CarDailyMixStore.currentBindingKey()
-    val forceRefresh = refreshSeq > 0
+    val forceRefresh = refreshSeq != consumedRefresh
+    consumedRefresh = refreshSeq
     if (!forceRefresh) {
       val fresh = CarDailyMixStore.peekFreshTracksForToday(todayKey)
       if (!fresh.isNullOrEmpty()) {
@@ -842,7 +853,10 @@ private fun CarDailyRecommendView(
             dateKey = todayKey,
             updatedName = resolvedName,
           )
-          if (committed) {
+          if (!committed && CarDailyMixStore.currentBindingVersion() == requestVersion) {
+            failed = tracks.isEmpty()
+            snackbar?.show(resources.getString(R.string.car_daily_save_failed))
+          } else if (committed) {
             tracks = freshTracks
             if (forceRefresh) {
               snackbar?.show(resources.getString(R.string.car_library_refreshed, resolvedName, freshTracks.size))
@@ -868,7 +882,10 @@ private fun CarDailyRecommendView(
             tracks = resolved,
             dateKey = todayKey,
           )
-          if (committed) {
+          if (!committed && CarDailyMixStore.currentBindingVersion() == requestVersion) {
+            failed = tracks.isEmpty()
+            snackbar?.show(resources.getString(R.string.car_daily_save_failed))
+          } else if (committed) {
             tracks = resolved
           }
         } else if (CarDailyMixStore.currentBindingVersion() == requestVersion) {
@@ -908,14 +925,17 @@ private fun CarDailyRecommendView(
               resources.getString(R.string.car_discover_daily_bind_success, binding.name, fetchedTracks.size),
             )
           } else {
-            snackbar?.show(resources.getString(R.string.car_library_import_failed))
+            snackbar?.show(resources.getString(R.string.car_daily_save_failed))
           }
         }
       },
       onUnbind = {
         showBindDialog = false
         scope.launch {
-          CarDailyMixStore.clearBinding()
+          if (!CarDailyMixStore.clearBinding()) {
+            snackbar?.show(resources.getString(R.string.car_daily_save_failed))
+            return@launch
+          }
           tracks = emptyList()
           refreshSeq++
           snackbar?.show(resources.getString(R.string.car_discover_daily_unbind_success))
@@ -1068,6 +1088,7 @@ private fun CarBindDailyPlaylistDialog(
               val fetched = fetchOnlinePlaylistFull(
                 fetchPage = { page -> sdk.getSongListDetail(clean, page) },
               )
+              check(fetched.isComplete) { resources.getString(R.string.car_library_refresh_incomplete) }
               if (fetched.tracks.isEmpty()) {
                 throw IllegalStateException(resources.getString(R.string.car_library_import_failed))
               }

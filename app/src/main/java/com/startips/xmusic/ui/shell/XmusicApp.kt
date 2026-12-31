@@ -180,7 +180,7 @@ import com.startips.xmusic.data.storage.ThemeMode
 import com.startips.xmusic.data.storage.PlaylistRepository
 import com.startips.xmusic.data.storage.SettingsRepository
 import com.startips.xmusic.data.storage.UserPlaylistInfo
-import com.startips.xmusic.data.storage.fetchOnlinePlaylistTracks
+import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
 import com.startips.xmusic.ui.components.m3e.AnimatedFavoriteIcon
 import com.startips.xmusic.ui.components.m3e.AnimatedPlayPauseIcon
 import com.startips.xmusic.ui.components.m3e.ExpressiveButton
@@ -1024,32 +1024,31 @@ private fun HomeTabContent(
       if (!s.isNullOrBlank() && !sid.isNullOrBlank()) "$s|$sid" else null
     }.toSet()
   }
+  val collectSnackbar = LocalXmusicSnackbar.current
+  val collectResources = LocalResources.current
+  val collecting = remember { mutableSetOf<String>() }
   val collectPlaylistAction: (SongListItem, List<MusicTrack>, Boolean) -> Unit = { item, list, hasMore ->
     val key = "${item.source}|${item.id}"
-    if (key !in collectedSourceListKeys) {
-      val created = AppGraph.playlistRepository.createUserPlaylist(
-        name = item.name,
-        source = item.source,
-        sourceListId = item.id,
-        initialTracks = list,
-      )
-      if (hasMore) {
-        val sdk = AppGraph.musicSdkRegistry.get(item.source)
-        if (sdk != null) {
-          scope.launch {
-            runCatching {
-              fetchOnlinePlaylistTracks(
-                fetchPage = { page -> sdk.getSongListDetail(item.id, page) },
-              )
-            }.onSuccess { fullTracks ->
-              if (
-                fullTracks.size > list.size &&
-                AppGraph.playlistRepository.userPlaylists.value.any { it.id == created.id }
-              ) {
-                AppGraph.playlistRepository.addTracksToPlaylist(created.id, fullTracks, atTop = false)
-              }
-            }
+    if (key !in collectedSourceListKeys && collecting.add(key)) {
+      scope.launch {
+        try {
+          val tracks = if (hasMore) {
+            val sdk = requireNotNull(AppGraph.musicSdkRegistry.get(item.source))
+            val fetched = fetchOnlinePlaylistFull(fetchPage = { page -> sdk.getSongListDetail(item.id, page) })
+            check(fetched.isComplete)
+            fetched.tracks
+          } else list
+          check(tracks.isNotEmpty())
+          val repo = AppGraph.playlistRepository
+          if (repo.userPlaylists.value.none { it.source == item.source && it.sourceListId == item.id }) {
+            repo.createUserPlaylist(item.name, source = item.source, sourceListId = item.id, initialTracks = tracks)
           }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+          throw cancelled
+        } catch (_: Exception) {
+          collectSnackbar?.show(collectResources.getString(R.string.list_import_tip__failed))
+        } finally {
+          collecting.remove(key)
         }
       }
     }

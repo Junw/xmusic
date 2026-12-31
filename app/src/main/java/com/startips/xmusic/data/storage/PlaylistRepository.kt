@@ -640,10 +640,13 @@ class PlaylistRepository(
     listId: String,
     tracks: List<MusicTrack>,
     updatedTimeMs: Long = System.currentTimeMillis(),
-  ) {
-    if (listId in BUILTIN_IDS) return
+    expectedTracks: List<MusicTrack>? = null,
+  ): Boolean {
+    if (listId in BUILTIN_IDS) return false
     val deduped = tracks.distinctBy { it.id }
     synchronized(stateLock) {
+      if (_userPlaylists.value.none { it.id == listId }) return false
+      if (expectedTracks != null && tracksCache[listId].orEmpty() != expectedTracks) return false
       tracksCache[listId] = deduped
       if (!initialHydrationDone) {
         locallyMutatedLists.add(listId)
@@ -666,6 +669,7 @@ class PlaylistRepository(
       }
     }
     onLocalPlaylistMutated?.invoke()
+    return true
   }
 
   fun addTracksToPlaylist(
@@ -998,6 +1002,7 @@ internal enum class PlaylistFetchEndReason {
   TRUNCATED_MAX_TRACKS,
   UNEXPECTED_EMPTY_PAGE,
   LOOP_DETECTED,
+  INCOMPLETE_TOTAL,
 }
 
 internal data class OnlinePlaylistFetchResult(
@@ -1031,6 +1036,7 @@ internal suspend fun fetchOnlinePlaylistFull(
   maxPages: Int = 10,
   maxTracks: Int = 2000,
 ): OnlinePlaylistFetchResult {
+  require(maxPages > 0 && maxTracks > 0)
   val seen = LinkedHashSet<String>()
   val all = ArrayList<MusicTrack>()
   var firstInfo: SongListDetailInfo? = null
@@ -1051,44 +1057,35 @@ internal suspend fun fetchOnlinePlaylistFull(
     var hitMaxTracks = false
     for (track in res.list) {
       if (seen.add(track.id)) {
-        all.add(track)
         if (all.size >= maxTracks) {
           hitMaxTracks = true
           break
         }
+        all.add(track)
       }
     }
     val addedThisPage = all.size - before
     val pageLimit = res.limit.coerceAtLeast(1)
-    val reachedByCount = if (knownTotal > 0) {
-      val totalPages = kotlin.math.ceil(knownTotal.toDouble() / pageLimit.toDouble()).toInt().coerceAtLeast(1)
-      all.size >= knownTotal || page >= totalPages
-    } else {
-      res.list.size < pageLimit
-    }
-
-    if (hitMaxTracks && (knownTotal == 0 || all.size < knownTotal)) {
+    if (hitMaxTracks || (all.size == maxTracks && (knownTotal == 0 || all.size < knownTotal))) {
       endReason = PlaylistFetchEndReason.TRUNCATED_MAX_TRACKS
       break
     }
     if (res.list.isEmpty()) {
-      endReason = if (page > 1 && (knownTotal == 0 || all.size < knownTotal)) {
-        PlaylistFetchEndReason.UNEXPECTED_EMPTY_PAGE
-      } else {
-        PlaylistFetchEndReason.COMPLETE
-      }
+      if (all.size < knownTotal || page > 1) endReason = PlaylistFetchEndReason.UNEXPECTED_EMPTY_PAGE
       break
     }
-    if (reachedByCount) {
-      endReason = PlaylistFetchEndReason.COMPLETE
+    if (addedThisPage == 0 || (page > 1 && res.page < page)) {
+      endReason = PlaylistFetchEndReason.LOOP_DETECTED
       break
     }
-    if (addedThisPage == 0 || (page > 1 && res.page == 1)) {
-      endReason = if (knownTotal > 0 && all.size < knownTotal) {
-        PlaylistFetchEndReason.LOOP_DETECTED
-      } else {
-        PlaylistFetchEndReason.COMPLETE
+    if (knownTotal > 0) {
+      if (all.size >= knownTotal) break
+      // Reaching the advertised last page does not prove all tracks were returned.
+      if (page.toLong() * pageLimit >= knownTotal) {
+        endReason = PlaylistFetchEndReason.INCOMPLETE_TOTAL
+        break
       }
+    } else if (res.list.size < pageLimit) {
       break
     }
     if (page == maxPages) {

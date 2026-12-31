@@ -1,5 +1,6 @@
 package com.startips.xmusic.data.backup
 
+import com.startips.xmusic.data.car.CarBackup
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
@@ -265,7 +266,7 @@ class BackupRepository(
       rawStatsJson = rawStats,
       rawEqProfilesJson = rawEq,
       rawRadioProfileJson = rawRadio,
-    ).toString(2)
+    ).put("carLibrary", CarBackup.read().toJson()).toString(2)
   }
 
   suspend fun exportAllToFile(): File = withContext(Dispatchers.IO) {
@@ -395,6 +396,7 @@ class BackupRepository(
     if (type.isNotEmpty() && type != TYPE_ALL && type != "playList" && !hasPlayList) {
       error("Unsupported backup format: $type")
     }
+    val carBackup = CarBackup.parse(root)
     val (defaultList, loveList, userLists) = parsePlaylistPayload(root)
     val playObj = root.optJSONObject("playList")
       ?: if (root.has("defaultList") || root.has("loveList") || root.has("userList")) root else null
@@ -436,6 +438,7 @@ class BackupRepository(
       tasteProfileRepository?.reloadFromStorage()
     }
 
+    carBackup?.restore()
     val restoredSyncModules = detectRestoredSyncModules(root)
     if (restoredSyncModules.isNotEmpty()) {
       onModulesRestored?.invoke(restoredSyncModules)

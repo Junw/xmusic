@@ -100,7 +100,9 @@ internal fun CarSearchPanel(
   val scope = rememberCoroutineScope()
   val snackbar = LocalXmusicSnackbar.current
   val resources = LocalResources.current
-  LaunchedEffect(Unit) { CarFavoritesStore.ensureHydrated() }
+  LaunchedEffect(Unit) {
+    if (!CarFavoritesStore.ensureHydrated()) snackbar?.show(resources.getString(R.string.car_fav_failed))
+  }
 
   fun commitSearch(raw: String) {
     val clean = raw.trim()
@@ -153,7 +155,7 @@ internal fun CarSearchPanel(
         ) {
           scope.launch {
             val added = CarFavoritesStore.toggleArtist(CarFavoriteArtist(artist.name, artist.coverUrl))
-            snackbar?.show(resources.getString(if (added) R.string.car_fav_added else R.string.car_fav_removed))
+            snackbar?.show(resources.getString(added.messageRes))
           }
         }
         if (artist.tracks.isNotEmpty()) {
@@ -374,7 +376,7 @@ internal fun CarSearchPanel(
         val seen = basePlaylistResult.playlists.mapTo(HashSet()) { "${it.source}|${it.id}" }
         basePlaylistResult.playlists + extraPlaylists.filter { seen.add("${it.source}|${it.id}") }
       }
-      filterAndSortPlaylists(merged, sourceFilter = null, sortByHeat = true)
+      merged
     }
 
     when (activeTab) {
@@ -437,7 +439,7 @@ internal fun CarSearchPanel(
         } else {
           val playlistPairs = remember(allPlaylists) { allPlaylists.chunked(2) }
           LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(playlistPairs, key = { pair -> pair.joinToString("|") { "${it.source}:${it.id}" } }) { pair ->
+            items(playlistPairs, key = { pair -> "${pair.first().source}:${pair.first().id}" }) { pair ->
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 pair.forEach { item ->
                   val heatBadge = remember(item.playCount) { formatPlayCountBadge(item.playCount) }
@@ -498,7 +500,7 @@ internal fun CarSearchPanel(
                             playCount = item.playCount,
                           ),
                         )
-                        snackbar?.show(resources.getString(if (added) R.string.car_fav_added else R.string.car_fav_removed))
+                        snackbar?.show(resources.getString(added.messageRes))
                       }
                     }
                   }
@@ -522,7 +524,7 @@ internal fun CarSearchPanel(
                         hasMorePlaylists = false
                       } else {
                         playlistPage = nextPage
-                        extraPlaylists = extraPlaylists + added
+                        extraPlaylists = extraPlaylists + filterAndSortPlaylists(added, sourceFilter = null, sortByHeat = true)
                       }
                       loadingMorePlaylists = false
                     }
@@ -574,7 +576,7 @@ internal fun CarSearchPanel(
                     ) {
                       scope.launch {
                         val added = CarFavoritesStore.toggleArtist(CarFavoriteArtist(group.name, group.coverUrl))
-                        snackbar?.show(resources.getString(if (added) R.string.car_fav_added else R.string.car_fav_removed))
+                        snackbar?.show(resources.getString(added.messageRes))
                       }
                     }
                   }

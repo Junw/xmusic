@@ -89,7 +89,6 @@ class UserApiRepository(
 ) {
   companion object {
     const val KEY_USER_API_LIST = "@user_api__"
-    private const val KEY_DEFAULT_SOURCE_SEEDED = "@user_api_default_seeded_v1"
     const val DEFAULT_SCRIPT_URL = "https://m-api.ceseet.me/script"
     const val SHORTCUT_KEYWORD_S1 = "s1"
     internal const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
@@ -133,7 +132,6 @@ class UserApiRepository(
 
   @Volatile
   private var activeApiId: String = ""
-  private val userSelectionVersion = AtomicLong(0L)
 
   val currentActiveApiId: String
     get() = activeApiId
@@ -194,11 +192,7 @@ class UserApiRepository(
     }
   }
 
-  suspend fun importFromUrl(url: String): UserApiInfo =
-    importFromUrl(url = url, onlyIfEmptyAtVersion = null)
-      ?: throw IllegalStateException("Import cancelled")
-
-  private suspend fun importFromUrl(url: String, onlyIfEmptyAtVersion: Long?): UserApiInfo? = withContext(Dispatchers.IO) {
+  suspend fun importFromUrl(url: String): UserApiInfo = withContext(Dispatchers.IO) {
     val cleanUrl = resolveScriptImportUrl(url)
     require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
       "Invalid script URL"
@@ -210,17 +204,10 @@ class UserApiRepository(
     if (statusCode !in 200..299 || body.isBlank()) {
       throw IllegalStateException("Failed to fetch script (HTTP $statusCode)")
     }
-    importFromScriptInternal(body, onlyIfEmptyAtVersion = onlyIfEmptyAtVersion)
+    importFromScript(body)
   }
 
-  suspend fun importFromScript(script: String): UserApiInfo =
-    importFromScriptInternal(script, onlyIfEmptyAtVersion = null)
-      ?: throw IllegalStateException("Import cancelled")
-
-  private suspend fun importFromScriptInternal(
-    script: String,
-    onlyIfEmptyAtVersion: Long?,
-  ): UserApiInfo? = withContext(Dispatchers.IO) {
+  suspend fun importFromScript(script: String): UserApiInfo = withContext(Dispatchers.IO) {
     require(script.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) {
       "Script exceeds maximum size (2 MB)"
     }
@@ -229,14 +216,7 @@ class UserApiRepository(
     hydratedDeferred.await()
     val nowMs = System.currentTimeMillis()
     val name = meta.name.ifBlank { "user_api_${nowMs % 10000}" }
-    val info: UserApiInfo? = synchronized(apisLock) {
-      if (onlyIfEmptyAtVersion != null) {
-        if (userSelectionVersion.get() != onlyIfEmptyAtVersion || _apis.value.isNotEmpty() || activeApiId.isNotBlank()) {
-          return@synchronized null
-        }
-      } else {
-        userSelectionVersion.incrementAndGet()
-      }
+    val info = synchronized(apisLock) {
       val existing = _apis.value.firstOrNull {
         it.name.equals(name, ignoreCase = true) && it.author.equals(meta.author, ignoreCase = true)
       }
@@ -258,23 +238,16 @@ class UserApiRepository(
       _apis.value = next
       created
     }
-    if (info == null) return@withContext null
     withContext(storageEngine.ioWriteDispatcher) {
       val latest = synchronized(apisLock) { _apis.value }
       storageEngine.multiSet(
         listOf(
           KEY_USER_API_LIST to serializeApiList(latest),
           "$KEY_USER_API_LIST${info.id}" to script,
-          KEY_DEFAULT_SOURCE_SEEDED to "1",
         ),
       )
     }
-    if (onlyIfEmptyAtVersion != null &&
-      (userSelectionVersion.get() != onlyIfEmptyAtVersion || activeApiId.isNotBlank())
-    ) {
-      return@withContext info
-    }
-    activateApi(info.id, fromRemoteSync = onlyIfEmptyAtVersion != null)
+    activateApi(info.id)
     appLogRepository?.log(
       LogLevel.INFO,
       LogCategory.USER_API,
@@ -288,9 +261,6 @@ class UserApiRepository(
 
   fun activateApi(apiId: String, fromRemoteSync: Boolean = false) {
     val target = _apis.value.firstOrNull { it.id == apiId } ?: return
-    if (!fromRemoteSync) {
-      userSelectionVersion.incrementAndGet()
-    }
     val prevActiveId = activeApiId
     val token = loadTokenSeq.incrementAndGet()
     activeLoadToken = token
@@ -362,15 +332,11 @@ class UserApiRepository(
   }
 
   fun removeApi(apiId: String) {
-    userSelectionVersion.incrementAndGet()
     val next = synchronized(apisLock) {
       if (!apisHydrated) preHydrationRemovedIds.add(apiId)
       val filtered = _apis.value.filterNot { it.id == apiId }
       _apis.value = filtered
       filtered
-    }
-    scope.launch(storageEngine.ioWriteDispatcher) {
-      runCatching { storageEngine.setItem(KEY_DEFAULT_SOURCE_SEEDED, "1") }
     }
     appLogRepository?.log(
       LogLevel.INFO,

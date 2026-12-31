@@ -147,7 +147,6 @@ import com.startips.xmusic.data.storage.PlaylistSortOrder
 import com.startips.xmusic.data.storage.SettingsRepository
 import com.startips.xmusic.data.storage.UserPlaylistInfo
 import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
-import com.startips.xmusic.data.storage.fetchOnlinePlaylistTracks
 import com.startips.xmusic.data.storage.normalizePlaylistSourceListId
 import com.startips.xmusic.ui.components.list.SourceSelectorRow
 import com.startips.xmusic.ui.components.list.TrackListItem
@@ -339,7 +338,7 @@ fun MyLibraryScreen(
   var importFeedback by remember { mutableStateOf<String?>(null) }
   var pendingExportTarget by remember { mutableStateOf<UserPlaylistInfo?>(null) }
   var refreshingPlaylistId by remember { mutableStateOf<String?>(null) }
-  var pendingRefreshConfirm by remember { mutableStateOf<Pair<UserPlaylistInfo, List<MusicTrack>>?>(null) }
+  var pendingRefreshConfirm by remember { mutableStateOf<Triple<UserPlaylistInfo, List<MusicTrack>, List<MusicTrack>>?>(null) }
 
   val dragState = remember { PlaylistDragReorderState() }
   var workingPlaylists by remember { mutableStateOf(userPlaylists) }
@@ -534,8 +533,11 @@ fun MyLibraryScreen(
     )
   }
 
-  fun applyRefreshedOnlinePlaylist(pl: UserPlaylistInfo, freshTracks: List<MusicTrack>) {
-    AppGraph.playlistRepository.updateOnlinePlaylistTracks(pl.id, freshTracks)
+  fun applyRefreshedOnlinePlaylist(pl: UserPlaylistInfo, freshTracks: List<MusicTrack>, existing: List<MusicTrack>) {
+    if (!AppGraph.playlistRepository.updateOnlinePlaylistTracks(pl.id, freshTracks, expectedTracks = existing)) {
+      snackbar?.show(resources.getString(R.string.car_library_changed))
+      return
+    }
     AppGraph.playlistAutoRefreshManager.clearPendingUpdate(pl.id)
     snackbar?.show(resources.getString(R.string.library_playlist_refresh_success, pl.name, freshTracks.size))
   }
@@ -561,9 +563,9 @@ fun MyLibraryScreen(
         } else {
           val sdk = AppGraph.musicSdkRegistry.get(src)
             ?: throw IllegalStateException("Unsupported source: $src")
-          fetchOnlinePlaylistTracks(
+          fetchOnlinePlaylistFull(
             fetchPage = { page -> sdk.getSongListDetail(srcListId, page) },
-          )
+          ).also { check(it.isComplete) }.tracks
         }
         if (freshTracks.isEmpty()) {
           snackbar?.show(resources.getString(R.string.list_update_error).replace("{name}", pl.name))
@@ -573,9 +575,9 @@ fun MyLibraryScreen(
         val freshIds = freshTracks.mapTo(HashSet()) { it.id }
         val hasLocalExtras = existing.any { it.id !in freshIds }
         if (hasLocalExtras) {
-          pendingRefreshConfirm = pl to freshTracks
+          pendingRefreshConfirm = Triple(pl, freshTracks, existing)
         } else {
-          applyRefreshedOnlinePlaylist(pl, freshTracks)
+          applyRefreshedOnlinePlaylist(pl, freshTracks, existing)
         }
       } catch (ce: kotlinx.coroutines.CancellationException) {
         throw ce
@@ -1635,7 +1637,7 @@ fun MyLibraryScreen(
 
   val refreshConfirm = pendingRefreshConfirm
   if (refreshConfirm != null) {
-    val (targetPl, freshTracks) = refreshConfirm
+    val (targetPl, freshTracks, existing) = refreshConfirm
     XmusicDialog(
       onDismissRequest = { pendingRefreshConfirm = null },
       title = stringResource(R.string.library_playlist_refresh),
@@ -1643,7 +1645,7 @@ fun MyLibraryScreen(
       confirmText = stringResource(R.string.common_confirm),
       confirmTestTag = "playlist_refresh_confirm",
       onConfirm = {
-        applyRefreshedOnlinePlaylist(targetPl, freshTracks)
+        applyRefreshedOnlinePlaylist(targetPl, freshTracks, existing)
         pendingRefreshConfirm = null
       },
       dismissText = stringResource(R.string.common_cancel),
@@ -1894,7 +1896,7 @@ fun MyLibraryScreen(
             val fetched = fetchOnlinePlaylistFull(
               fetchPage = { page -> sdk.getSongListDetail(clean, page) },
             )
-            if (fetched.tracks.isEmpty()) {
+            if (!fetched.isComplete || fetched.tracks.isEmpty()) {
               throw IllegalStateException(resources.getString(R.string.list_import_tip__failed))
             }
             val title = fetched.info?.name?.ifBlank { normalizedId } ?: normalizedId

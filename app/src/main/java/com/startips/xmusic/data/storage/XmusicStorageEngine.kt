@@ -383,8 +383,12 @@ class XmusicStorageEngine private constructor(
     return keys.map { key -> key to resolvedMap[key] }
   }
 
-  fun multiSet(entries: List<Pair<String, String>>) {
-    if (entries.isEmpty()) return
+  internal fun getItemStrict(key: String): String? = synchronized(writeLock) {
+    readEntry(ensureReady(), key, strict = true)
+  }
+
+  fun multiSet(entries: List<Pair<String, String>>, removeKeys: List<String> = emptyList()) {
+    if (entries.isEmpty() && removeKeys.isEmpty()) return
     synchronized(writeLock) {
       val db = ensureReady()
       val obsoleteBlobs = ArrayList<String>()
@@ -392,6 +396,7 @@ class XmusicStorageEngine private constructor(
       var committed = false
       db.beginTransactionNonExclusive()
       try {
+        for (key in removeKeys) removeEntryLocked(db, key, obsoleteBlobs)
         for ((k, v) in entries) {
           writeEntryLocked(db, k, v, obsoleteBlobs, createdBlobs)
         }
@@ -941,7 +946,7 @@ class XmusicStorageEngine private constructor(
 
   // ---- Internal KV & Blob Helpers ----
 
-  private fun readEntry(db: SQLiteDatabase, key: String): String? {
+  private fun readEntry(db: SQLiteDatabase, key: String, strict: Boolean = false): String? {
     for (attempt in 0..1) {
       var missingBlob = false
       val value = db.rawQuery(
@@ -952,8 +957,12 @@ class XmusicStorageEngine private constructor(
         val inlineVal = if (cursor.isNull(0)) null else cursor.getString(0)
         if (inlineVal != null) return inlineVal
         val blobFileName = if (cursor.isNull(1)) null else cursor.getString(1)
-        if (blobFileName.isNullOrEmpty()) return null
+        if (blobFileName.isNullOrEmpty()) {
+          check(!strict) { "Missing storage value" }
+          return null
+        }
         val blobFile = File(blobDir, blobFileName)
+        if (strict) return blobFile.readText(StandardCharsets.UTF_8)
         if (!blobFile.exists()) {
           missingBlob = true
           null

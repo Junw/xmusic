@@ -1,6 +1,8 @@
 package com.startips.xmusic
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.startips.xmusic.ui.car.transportSizes
 import com.startips.xmusic.data.car.CarDailyBoundPlaylist
 import com.startips.xmusic.data.car.CarDailyCachedTracks
 import com.startips.xmusic.data.car.CarFavoriteArtist
@@ -17,6 +19,7 @@ import com.startips.xmusic.data.car.peekQueueTrack
 import com.startips.xmusic.data.car.pickDiverseBoards
 import com.startips.xmusic.data.car.pickRandomFeaturedPlaylists
 import com.startips.xmusic.data.car.resolveHdAlbumArtUrl
+import com.startips.xmusic.data.car.tracksForArtist
 import com.startips.xmusic.data.car.sameRecording
 import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.car.searchCarPlaylists
@@ -48,6 +51,43 @@ class CarSearchUnitTest {
     id = "$source-42", source = source, songId = "42", name = "Song",
     singer = "Artist", albumName = "Album", durationSec = 200.0,
   )
+
+  @Test fun transportFitsNarrowColumnsAndKeepsTouchTargets() {
+    for (width in listOf(160, 240, 248, 286, 302, 327, 330, 340, 382, 412)) {
+      for (wide in listOf(false, true)) for (mini in listOf(false, true)) {
+        val (size, main, extra) = transportSizes(width.dp, wide, compact = false, inMiniBar = mini)
+        assertTrue(size >= 48.dp && main >= 48.dp)
+        assertTrue(size * (if (extra) 4 else 2) + main <= width.dp)
+        assertEquals(width >= 248, extra)
+      }
+    }
+  }
+
+  @Test fun favoriteArtistIncludesDuetsButExcludesTitleOnlyMatches() {
+    val solo = song("a").copy(singer = "Jay")
+    val titleOnly = song("b").copy(name = "Jay")
+    val duet = song("c").copy(singer = "Other / JAY")
+    assertEquals(listOf(solo, duet), tracksForArtist(listOf(solo, titleOnly, duet), " jay "))
+  }
+
+  @Test fun lateHotPlaylistCannotDisplaceVisibleItems() = runBlocking {
+    val first = SongListItem(id = "1", name = "One", author = "", img = null, playCount = "5", source = "wy")
+    val late = first.copy(source = "tx", playCount = "10000")
+    val release = CompletableDeferred<Unit>()
+    var visible = emptyList<SongListItem>()
+    withTimeout(5000) {
+      searchCarPlaylists(listOf("wy", "tx")) { source ->
+        if (source == "wy") listOf(first) else {
+          release.await()
+          listOf(late)
+        }
+      }.collect {
+        visible = it.playlists
+        if (visible.isNotEmpty()) release.complete(Unit)
+      }
+    }
+    assertEquals(listOf(first, late), visible)
+  }
 
   @Test fun keepAmbiguousOrDifferentVersionsSeparate() {
     val first = song("a")
@@ -298,6 +338,18 @@ class CarSearchUnitTest {
     )
     assertFalse(emptyPage2.isComplete)
     assertEquals(PlaylistFetchEndReason.UNEXPECTED_EMPTY_PAGE, emptyPage2.endReason)
+
+    suspend fun withLastPage(last: List<MusicTrack>) = fetchOnlinePlaylistFull(
+      fetchPage = { page ->
+        SongListDetailResult(
+          list = if (page == 1) pageTracks(1, 100) else last, page = page, limit = 100,
+          total = 200, source = "kg", info = stubInfo,
+        )
+      },
+    )
+    assertEquals(PlaylistFetchEndReason.LOOP_DETECTED, withLastPage(pageTracks(1, 100)).endReason)
+    assertEquals(PlaylistFetchEndReason.INCOMPLETE_TOTAL, withLastPage(pageTracks(2, 100).take(12)).endReason)
+    assertTrue(withLastPage(pageTracks(2, 100)).isComplete)
 
     // 3. Complete fetch + diff checks: reorder only -> APPLY_SILENTLY; local extra track -> NEEDS_CONFIRM
     val complete = fetchOnlinePlaylistFull(

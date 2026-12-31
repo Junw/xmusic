@@ -45,6 +45,9 @@ import com.startips.xmusic.data.car.CarFavoritePlaylist
 import com.startips.xmusic.data.car.CarFavoritesStore
 import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.searchCarMusic
+import com.startips.xmusic.data.car.sameRecording
+import com.startips.xmusic.data.car.tracksForArtist
+import com.startips.xmusic.data.car.FavoriteChange
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.data.stats.ListeningStatsRepository
@@ -363,7 +366,7 @@ internal fun CarLibrary(
   var searching by rememberSaveable { mutableStateOf(false) }
   var showImportDialog by remember { mutableStateOf(false) }
   var manualRefreshing by remember { mutableStateOf(false) }
-  var pendingOverwrite by remember { mutableStateOf<Pair<UserPlaylistInfo, List<MusicTrack>>?>(null) }
+  var pendingOverwrite by remember { mutableStateOf<Triple<UserPlaylistInfo, List<MusicTrack>, List<MusicTrack>>?>(null) }
   var pendingOverwriteStats by remember { mutableStateOf<Pair<Int, Int>>(0 to 0) }
   var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -379,7 +382,9 @@ internal fun CarLibrary(
   val autoRefreshingId by AppGraph.playlistAutoRefreshManager.autoRefreshingPlaylistId.collectAsStateWithLifecycle()
   val favPlaylists by CarFavoritesStore.playlists.collectAsStateWithLifecycle()
   val favArtists by CarFavoritesStore.artists.collectAsStateWithLifecycle()
-  LaunchedEffect(Unit) { CarFavoritesStore.ensureHydrated() }
+  LaunchedEffect(Unit) {
+    if (!CarFavoritesStore.ensureHydrated()) snackbar?.show(resources.getString(R.string.car_fav_failed))
+  }
   val userList = lists.firstOrNull { it.id == selected }
   val tracks = when (category) {
     0 -> repo.favoriteTracks.collectAsStateWithLifecycle().value
@@ -451,7 +456,10 @@ internal fun CarLibrary(
             snackbar?.show(resources.getString(R.string.car_library_refresh_up_to_date, pl.name))
           }
           PlaylistAutoRefreshManager.Companion.AutoRefreshOutcome.APPLY_SILENTLY -> {
-            repo.updateOnlinePlaylistTracks(pl.id, freshTracks)
+            if (!repo.updateOnlinePlaylistTracks(pl.id, freshTracks, expectedTracks = existing)) {
+              snackbar?.show(resources.getString(R.string.car_library_changed))
+              return@launch
+            }
             AppGraph.playlistAutoRefreshManager.clearPendingUpdate(pl.id)
             refreshTick++
             snackbar?.show(resources.getString(R.string.car_library_refreshed, pl.name, freshTracks.size))
@@ -461,7 +469,7 @@ internal fun CarLibrary(
             val freshIds = freshTracks.mapTo(HashSet()) { it.id }
             val addedCount = freshTracks.count { it.id !in existingIds }
             val removedCount = existing.count { it.id !in freshIds }
-            pendingOverwrite = pl to freshTracks
+            pendingOverwrite = Triple(pl, freshTracks, existing)
             pendingOverwriteStats = addedCount to removedCount
           }
         }
@@ -477,7 +485,7 @@ internal fun CarLibrary(
 
   val overwritePair = pendingOverwrite
   if (overwritePair != null) {
-    val (targetPl, freshTracks) = overwritePair
+    val (targetPl, freshTracks, existing) = overwritePair
     val (addedCount, removedCount) = pendingOverwriteStats
     AlertDialog(
       onDismissRequest = { pendingOverwrite = null },
@@ -496,8 +504,9 @@ internal fun CarLibrary(
         Button(
           onClick = {
             pendingOverwrite = null
-            if (repo.userPlaylists.value.any { it.id == targetPl.id }) {
-              repo.updateOnlinePlaylistTracks(targetPl.id, freshTracks)
+            if (!repo.updateOnlinePlaylistTracks(targetPl.id, freshTracks, expectedTracks = existing)) {
+              snackbar?.show(resources.getString(R.string.car_library_changed))
+            } else {
               AppGraph.playlistAutoRefreshManager.clearPendingUpdate(targetPl.id)
               refreshTick++
               snackbar?.show(resources.getString(R.string.car_library_refreshed, targetPl.name, freshTracks.size))
@@ -642,8 +651,8 @@ internal fun CarLibrary(
                   }
                   CarAction(Icons.Rounded.Favorite, R.string.car_shell_favorite, 50.dp, liked = true) {
                     scope.launch {
-                      CarFavoritesStore.togglePlaylist(pl)
-                      snackbar?.show(resources.getString(R.string.car_fav_removed))
+                      val change = CarFavoritesStore.togglePlaylist(pl, removeOnly = true)
+                      snackbar?.show(resources.getString(change.messageRes))
                     }
                   }
                 }
@@ -680,8 +689,8 @@ internal fun CarLibrary(
                   CarText(artist.name, 19, bold = true, modifier = Modifier.weight(1f))
                   CarAction(Icons.Rounded.Favorite, R.string.car_shell_favorite, 50.dp, liked = true) {
                     scope.launch {
-                      CarFavoritesStore.toggleArtist(artist)
-                      snackbar?.show(resources.getString(R.string.car_fav_removed))
+                      val change = CarFavoritesStore.toggleArtist(artist, removeOnly = true)
+                      snackbar?.show(resources.getString(change.messageRes))
                     }
                   }
                 }
@@ -752,14 +761,34 @@ private fun CarFavoriteArtistView(
   val favArtists by CarFavoritesStore.artists.collectAsStateWithLifecycle()
   val isFav = favArtists.any { it.normalizedKey == artist.normalizedKey }
 
-  val result by produceState(
-    initialValue = com.startips.xmusic.data.car.CarResults(pending = sources.size),
-    artist.name,
-    sources,
-  ) {
-    searchCarMusic(sources) { src ->
-      AppGraph.musicSdkRegistry.get(src)?.searchMusic(artist.name, 1, 24)?.list.orEmpty()
-    }.collect { value = it }
+  var tracks by remember(artist.normalizedKey, sources) { mutableStateOf(emptyList<MusicTrack>()) }
+  var nextPages by remember(artist.normalizedKey, sources) { mutableStateOf(sources.associateWith { 1 }) }
+  var retrySources by remember(artist.normalizedKey, sources) { mutableStateOf(emptySet<String>()) }
+  var loading by remember(artist.normalizedKey, sources) { mutableStateOf(true) }
+  var request by remember(artist.normalizedKey, sources) { mutableIntStateOf(0) }
+
+  LaunchedEffect(artist.normalizedKey, sources, request) {
+    loading = true
+    val requested = retrySources.ifEmpty { nextPages.keys }
+    val failed = requested.toMutableSet()
+    val remaining = nextPages.toMutableMap()
+    val previous = tracks
+    searchCarMusic(requested.toList()) { src ->
+      val page = nextPages.getValue(src)
+      val sdk = requireNotNull(AppGraph.musicSdkRegistry.get(src))
+      val batch = sdk.searchMusic(artist.name, page, 24).list
+      val matches = tracksForArtist(batch, artist.name)
+      if (batch.size < 24 || (page > 1 && matches.isNotEmpty() && matches.all { song ->
+          previous.any { it.source == src && it.id == song.id }
+        })) remaining.remove(src) else remaining[src] = page + 1
+      failed.remove(src)
+      matches
+    }.collect { result ->
+      tracks = previous + result.tracks.filter { song -> previous.none { sameRecording(it, song) } }
+    }
+    retrySources = failed
+    nextPages = remaining
+    loading = false
   }
 
   Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -778,22 +807,27 @@ private fun CarFavoriteArtistView(
       ) {
         scope.launch {
           val added = CarFavoritesStore.toggleArtist(artist)
-          snackbar?.show(resources.getString(if (added) R.string.car_fav_added else R.string.car_fav_removed))
+          snackbar?.show(resources.getString(added.messageRes))
         }
       }
-      if (result.tracks.isNotEmpty()) {
+      if (tracks.isNotEmpty()) {
         CarPill(stringResource(R.string.car_shell_all), true) {
-          AppGraph.playbackManager.playTrack(result.tracks.first(), result.tracks)
+          AppGraph.playbackManager.playTrack(tracks.first(), tracks)
         }
       }
     }
-    if (result.pending > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (result.tracks.isEmpty() && result.pending == 0) {
-      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-        CarText(stringResource(R.string.car_shell_no_match), 20, muted = true)
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+      if (tracks.isNotEmpty()) {
+        CarTracks(tracks, currentTrackId, favorites)
+      } else if (!loading) {
+        CarText(stringResource(if (retrySources.isEmpty()) R.string.car_shell_no_match else R.string.car_shell_failed), 20, muted = true)
       }
-    } else if (result.tracks.isNotEmpty()) {
-      CarTracks(result.tracks, currentTrackId, favorites)
+    }
+    if (!loading && nextPages.isNotEmpty()) {
+      CarPill(stringResource(if (retrySources.isEmpty()) R.string.car_shell_load_more else R.string.common_retry), false) {
+        request++
+      }
     }
   }
 }
@@ -875,6 +909,7 @@ private fun CarImportPlaylistDialog(
               val fetched = fetchOnlinePlaylistFull(
                 fetchPage = { page -> sdk.getSongListDetail(clean, page) },
               )
+              check(fetched.isComplete) { resources.getString(R.string.car_library_refresh_incomplete) }
               if (fetched.tracks.isEmpty()) {
                 throw IllegalStateException(resources.getString(R.string.car_library_import_failed))
               }
@@ -916,3 +951,10 @@ internal fun musicSources(): List<String> {
     ordered.filter { it in supported }.ifEmpty { ordered }
   }
 }
+
+internal val FavoriteChange.messageRes: Int
+  get() = when (this) {
+    FavoriteChange.ADDED -> R.string.car_fav_added
+    FavoriteChange.REMOVED -> R.string.car_fav_removed
+    FavoriteChange.FAILED -> R.string.car_fav_failed
+  }

@@ -597,6 +597,28 @@ internal fun CarAction(
   }
 }
 
+internal data class TransportSizes(val size: Dp, val mainSize: Dp, val extra: Boolean)
+
+internal fun transportSizes(maxWidth: Dp, wide: Boolean, compact: Boolean, inMiniBar: Boolean): TransportSizes {
+  val preferredSize = when {
+    inMiniBar && wide -> 66.dp
+    inMiniBar -> 56.dp
+    wide -> 74.dp
+    else -> 64.dp
+  }
+  val preferredMainSize = when {
+    inMiniBar && wide -> 72.dp
+    inMiniBar -> 62.dp
+    wide -> 86.dp
+    else -> 74.dp
+  }
+  val extra = !compact && maxWidth >= 248.dp
+  val secondaryCount = if (extra) 4 else 2
+  val mainSize = minOf(preferredMainSize, (maxWidth - 48.dp * secondaryCount).coerceAtLeast(48.dp))
+  val size = minOf(preferredSize, ((maxWidth - mainSize) / secondaryCount).coerceAtLeast(0.dp))
+  return TransportSizes(size, mainSize, extra)
+}
+
 @Composable
 internal fun CarTransport(
   state: PlaybackUiState,
@@ -609,21 +631,9 @@ internal fun CarTransport(
 ) {
   val player = AppGraph.playbackManager
   val available = state.currentTrack != null
-  val size = when {
-    inMiniBar && wide -> 66.dp
-    inMiniBar -> 56.dp
-    wide -> 74.dp
-    else -> 64.dp
-  }
-  val mainSize = when {
-    inMiniBar && wide -> 72.dp
-    inMiniBar -> 62.dp
-    wide -> 86.dp
-    else -> 74.dp
-  }
   val playing = state.isPlaying
-  val extra = !compact
-  Box(modifier, contentAlignment = Alignment.Center) {
+  BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+    val (size, mainSize, extra) = transportSizes(maxWidth, wide, compact, inMiniBar)
     Row(
       Modifier.widthIn(max = 580.dp).fillMaxWidth(),
       horizontalArrangement = if (inMiniBar) Arrangement.SpaceEvenly else Arrangement.SpaceBetween,
