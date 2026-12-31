@@ -168,6 +168,19 @@ internal class XmusicSplashController {
   }
 }
 
+// Wall-clock pauses caused by first composition must not skip the cloud sequence.
+internal class CloudPlaybackClock {
+  private var previous = -1L
+  private var elapsed = 0L
+
+  fun tick(now: Long, ready: Boolean): Long {
+    val delta = if (previous < 0) 0L else (now - previous).coerceIn(0L, 80L)
+    previous = now
+    elapsed = min(elapsed + delta, if (ready) CloudTimeline.END_MS else CloudTimeline.RELEASE_MS)
+    return elapsed
+  }
+}
+
 internal object CloudTimeline {
   const val RELEASE_MS = 1065L
   const val FRAME_COUNT = 65
@@ -250,7 +263,8 @@ private class XmusicSplashView(
   private val halo = Paint(Paint.ANTI_ALIAS_FLAG)
   private var frames: CloudFrames? = null
   private var start = -1L
-  private var release = -1L
+  private val clock = CloudPlaybackClock()
+  private var playbackStarted = false
   private var finishing = false
   private val timeout = Runnable { finish() }
 
@@ -266,7 +280,6 @@ private class XmusicSplashView(
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     if (!reducedMotion) frames = CloudFrames(resources.assets)
-    postDelayed(timeout, SplashTimingPolicy.MAX_TIMEOUT_MS)
   }
 
   override fun onDetachedFromWindow() {
@@ -292,16 +305,24 @@ private class XmusicSplashView(
 
   override fun onDraw(canvas: Canvas) {
     val now = SystemClock.uptimeMillis()
-    if (start < 0) start = now
-    val elapsed = now - start
-    val hold = SplashTimingPolicy.computeRemainingHoldMs(elapsed, reducedMotion, false)
-    if (ready && hold == 0L && release < 0) release = now
+    if (start < 0L) {
+      start = now
+      // Attaching the view can precede its first visible frame by several seconds.
+      postDelayed(timeout, SplashTimingPolicy.MAX_TIMEOUT_MS)
+    }
     if (reducedMotion) {
-      drawIntro(canvas, 350L)
-      if (release >= 0) finish() else postInvalidateOnAnimation()
+      drawIntro(canvas, 0L)
+      if (ready && now - start >= SplashTimingPolicy.REDUCED_MOTION_MIN_DISPLAY_MS) finish()
+      else postInvalidateOnAnimation()
       return
     }
-    val time = if (release < 0) min(elapsed, CloudTimeline.RELEASE_MS) else CloudTimeline.RELEASE_MS + now - release
+    val time = clock.tick(now, ready)
+    if (!playbackStarted && ready && time > 0L) {
+      // Allow a full reveal after slow first composition, without extending the guard on every frame.
+      playbackStarted = true
+      removeCallbacks(timeout)
+      postDelayed(timeout, SplashTimingPolicy.MAX_TIMEOUT_MS)
+    }
     if (time >= CloudTimeline.END_MS) {
       finish()
       return
@@ -316,11 +337,13 @@ private class XmusicSplashView(
     val cy = height * .5f
     val open = CloudTimeline.expansion(ms)
     val a = (ms / 365f).coerceIn(0f, 1f)
-    val side = .304f * unit * (1f - .30f * (1f - a).pow(3) + .014f * sin(a * PI).toFloat())
-    val alpha = (255f * CloudTimeline.smooth((ms + 80f) / 250f)).roundToInt()
+    // Match the 144dp icon centered in the system's 288dp starting drawable.
+    val initial = min(144f * resources.displayMetrics.density, .304f * unit)
+    val side = initial + (.304f * unit - initial) * CloudTimeline.smooth(a)
+    val alpha = 255
     if (open < 1f) {
       canvas.drawColor(0xff09091a.toInt())
-      halo.alpha = (alpha * (1f - open)).roundToInt()
+      halo.alpha = (alpha * a * (1f - open)).roundToInt()
       canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), halo)
     }
 

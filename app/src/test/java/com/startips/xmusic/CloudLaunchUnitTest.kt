@@ -1,6 +1,7 @@
 package com.startips.xmusic
 
 import com.startips.xmusic.ui.splash.CloudTimeline
+import com.startips.xmusic.ui.splash.CloudPlaybackClock
 import com.startips.xmusic.ui.splash.SplashTimingPolicy
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -8,6 +9,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CloudLaunchUnitTest {
+  @Test fun slowFirstCompositionDoesNotConsumeTheAnimation() {
+    val clock = CloudPlaybackClock()
+    assertEquals(0L, clock.tick(6300L, false))
+    assertEquals(80L, clock.tick(8600L, true))
+    assertEquals(96L, clock.tick(8616L, true))
+    assertEquals(176L, clock.tick(10616L, true))
+  }
+
+  @Test fun cloudReleaseWaitsForContentAndResumesWithoutJumping() {
+    val clock = CloudPlaybackClock()
+    for (now in 0L..1600L step 16) clock.tick(now, false)
+    assertEquals(CloudTimeline.RELEASE_MS, clock.tick(1616L, false))
+    assertEquals(CloudTimeline.RELEASE_MS + 16, clock.tick(1632L, true))
+    for (now in 1648L..3000L step 16) clock.tick(now, true)
+    assertEquals(CloudTimeline.END_MS, clock.tick(3016L, true))
+  }
+
   @Test fun backgroundFinishesOpeningBeforeCloudsRelease() {
     assertEquals(0f, CloudTimeline.expansion(360), 0f)
     assertEquals(1f, CloudTimeline.expansion(CloudTimeline.RELEASE_MS), 0f)

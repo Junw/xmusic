@@ -12,7 +12,7 @@
     <!-- Match the first frame of the native cloud overlay. -->
     <style name="Theme.App.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/cloud_launch_start</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_transparent</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/cloud_start</item>
         <item name="postSplashScreenTheme">@style/AppTheme</item>
     </style>
 
