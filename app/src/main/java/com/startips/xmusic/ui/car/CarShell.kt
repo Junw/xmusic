@@ -160,7 +160,10 @@ internal fun CarShell(
   ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
       Spacer(Modifier.matchParentSize().drawWithCache { onDrawBehind { backdrop.paint(this) } })
-      val insets = WindowInsets.safeDrawing.asPaddingValues()
+      // Exclude WindowInsets.ime so opening the soft keyboard in Search NEVER pushes up
+      // the bottom playback bar or triggers compact layout thrashing.
+      val stableInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+      val insets = stableInsets.asPaddingValues()
       val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
       val width = maxWidth - insets.calculateLeftPadding(direction) - insets.calculateRightPadding(direction)
       val height = maxHeight - insets.calculateTopPadding() - insets.calculateBottomPadding()
@@ -175,7 +178,7 @@ internal fun CarShell(
       val fullContentHeight = (height - vPad * 2).coerceAtLeast(240.dp)
       val showCoverFlow = contentTab == CarTab.Now && focus && !compact
 
-      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = hPad, vertical = vPad)) {
+      Box(Modifier.fillMaxSize().windowInsetsPadding(stableInsets).padding(horizontal = hPad, vertical = vPad)) {
         if (showCoverFlow) {
           CarCoverFlowStage(
             state = state,
@@ -199,43 +202,45 @@ internal fun CarShell(
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
               val now = contentTab == CarTab.Now
               val fraction = if (wide) .48f else .51f
-              val body = Modifier.weight(1f).fillMaxWidth()
+              val body = Modifier.fillMaxSize()
 
-              holder.SaveableStateProvider(contentTab.name) {
-                when (contentTab) {
-                  CarTab.Now -> CarNowPlaying(
-                    state = state,
-                    favorites = favorites,
-                    settings = settings,
-                    modifier = body,
-                    bodyWidth = bodyWidth,
-                    bodyHeight = if (compact) (fullContentHeight - barHeight - 10.dp).coerceAtLeast(180.dp) else fullContentHeight,
-                    fraction = fraction,
-                    wide = wide,
-                    compact = compact,
-                    isActive = true,
-                    queue = queue,
-                    onQueue = { queue = it },
-                    onOpenCoverFlow = { focus = true },
-                    onOpenQuality = { showQuality = true },
-                    onLibrary = { select(CarTab.Library) },
-                    onDiscover = { select(CarTab.Discover) },
-                  )
-                  CarTab.Discover -> CarDiscover(
-                    state = state,
-                    favorites = favorites,
-                    isActive = true,
-                    modifier = body,
-                    onSettings = onSettings,
-                  )
-                  CarTab.Library -> CarLibrary(
-                    state = state,
-                    favorites = favorites,
-                    isActive = true,
-                    modifier = body,
-                    hasUpdate = hasUpdate,
-                    onSettings = onSettings,
-                  )
+              Box(Modifier.weight(1f).fillMaxWidth()) {
+                holder.SaveableStateProvider(contentTab.name) {
+                  when (contentTab) {
+                    CarTab.Now -> CarNowPlaying(
+                      state = state,
+                      favorites = favorites,
+                      settings = settings,
+                      modifier = body,
+                      bodyWidth = bodyWidth,
+                      bodyHeight = if (compact) (fullContentHeight - barHeight - 10.dp).coerceAtLeast(180.dp) else fullContentHeight,
+                      fraction = fraction,
+                      wide = wide,
+                      compact = compact,
+                      isActive = true,
+                      queue = queue,
+                      onQueue = { queue = it },
+                      onOpenCoverFlow = { focus = true },
+                      onOpenQuality = { showQuality = true },
+                      onLibrary = { select(CarTab.Library) },
+                      onDiscover = { select(CarTab.Discover) },
+                    )
+                    CarTab.Discover -> CarDiscover(
+                      state = state,
+                      favorites = favorites,
+                      isActive = true,
+                      modifier = body,
+                      onSettings = onSettings,
+                    )
+                    CarTab.Library -> CarLibrary(
+                      state = state,
+                      favorites = favorites,
+                      isActive = true,
+                      modifier = body,
+                      hasUpdate = hasUpdate,
+                      onSettings = onSettings,
+                    )
+                  }
                 }
               }
 

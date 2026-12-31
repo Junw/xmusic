@@ -166,11 +166,15 @@ internal fun CarNowPlaying(
           CarPill("$name · $badge", false, enabled = !track.isLocal, onClick = onOpenQuality)
         }
       }
-      if (track != null) {
+      if (!compact) {
         Column(Modifier.width(controlWidth)) {
-          CarProgress(track.durationSec)
+          CarProgress(track?.durationSec ?: 0.0, enabled = track != null)
         }
-      } else if (compact) {
+      } else if (track != null) {
+        Column(Modifier.width(controlWidth)) {
+          CarProgress(track.durationSec, enabled = true)
+        }
+      } else {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           CarPill(stringResource(R.string.car_shell_discover), true, onClick = onDiscover)
           CarPill(stringResource(R.string.car_shell_library), false, onClick = onLibrary)
@@ -632,7 +636,7 @@ private fun CarSwipeableArtwork(
 // Zero-recomposition continuous draggable progress bar: reads playback progress only inside
 // the Canvas draw phase and updates time text only once per integer second.
 @Composable
-private fun CarProgress(fallbackDuration: Double) {
+private fun CarProgress(fallbackDuration: Double, enabled: Boolean = true) {
   val progressState = AppGraph.playbackManager.progress.collectAsStateWithLifecycle()
   var dragging by remember { mutableStateOf(false) }
   var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -647,7 +651,8 @@ private fun CarProgress(fallbackDuration: Double) {
       .fillMaxWidth()
       .height(36.dp)
       .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1).toFloat() }
-      .pointerInput(fallbackDuration) {
+      .pointerInput(fallbackDuration, enabled) {
+        if (!enabled) return@pointerInput
         detectTapGestures { offset ->
           val dur = progressState.value.durationSec.takeIf { it > 0 } ?: fallbackDuration
           if (dur <= 0) return@detectTapGestures
@@ -655,7 +660,8 @@ private fun CarProgress(fallbackDuration: Double) {
           AppGraph.playbackManager.seekTo(frac * dur)
         }
       }
-      .pointerInput(fallbackDuration) {
+      .pointerInput(fallbackDuration, enabled) {
+        if (!enabled) return@pointerInput
         detectHorizontalDragGestures(
           onDragStart = { offset ->
             dragging = true
