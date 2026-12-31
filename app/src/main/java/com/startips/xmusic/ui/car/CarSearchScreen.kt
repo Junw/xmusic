@@ -97,6 +97,7 @@ internal fun CarSearchPanel(
   val history by AppGraph.searchHistoryRepository.history.collectAsStateWithLifecycle()
   val favPlaylists by CarFavoritesStore.playlists.collectAsStateWithLifecycle()
   val favArtists by CarFavoritesStore.artists.collectAsStateWithLifecycle()
+  val scope = rememberCoroutineScope()
   val snackbar = LocalXmusicSnackbar.current
   val resources = LocalResources.current
   LaunchedEffect(Unit) { CarFavoritesStore.ensureHydrated() }
@@ -320,7 +321,6 @@ internal fun CarSearchPanel(
     }
 
     // Shared incremental track search + pagination (serves Songs, Artists, and Albums)
-    val scope = rememberCoroutineScope()
     var songPage by remember(keyword, sources) { mutableIntStateOf(1) }
     var extraSongs by remember(keyword, sources) { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var loadingMoreSongs by remember(keyword, sources) { mutableStateOf(false) }
@@ -374,7 +374,7 @@ internal fun CarSearchPanel(
         val seen = basePlaylistResult.playlists.mapTo(HashSet()) { "${it.source}|${it.id}" }
         basePlaylistResult.playlists + extraPlaylists.filter { seen.add("${it.source}|${it.id}") }
       }
-      filterAndSortPlaylists(merged, platformFilter = null, sortByHeat = true)
+      filterAndSortPlaylists(merged, sourceFilter = null, sortByHeat = true)
     }
 
     when (activeTab) {
