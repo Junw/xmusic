@@ -244,12 +244,19 @@ class MainActivity : AppCompatActivity() {
     }
   }
 
+  private val launchOverlay = XmusicSplashController()
+
   @Volatile
   private var activeDarkTheme: Boolean? = null
 
   internal fun updateSystemBarAppearance(isDark: Boolean) {
     activeDarkTheme = isDark
-    window?.let { applyWindowSystemBarAppearance(it, isDark) }
+    window?.let { applyWindowSystemBarAppearance(it, launchOverlay.visible || isDark) }
+  }
+
+  private fun syncLaunchBars() {
+    val dark = launchOverlay.visible || (activeDarkTheme ?: SplashThemeStore.resolve(this).isDark)
+    window?.let { applyWindowSystemBarAppearance(it, dark) }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -258,8 +265,7 @@ class MainActivity : AppCompatActivity() {
       provider.remove()
       // core-splashscreen 1.0.1 ViewImpl31.remove() resets WindowInsetsController appearance
       // from the static XML theme; immediately re-sync with the app's active light/dark mode.
-      val isDark = activeDarkTheme ?: SplashThemeStore.resolve(this).isDark
-      window?.let { applyWindowSystemBarAppearance(it, isDark) }
+      syncLaunchBars()
     }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -286,14 +292,15 @@ class MainActivity : AppCompatActivity() {
 
     setContent {
       LaunchedEffect(Unit) {
-        XmusicSplashController.requestHide()
+        launchOverlay.onContentReady()
       }
       XmusicApp()
     }
 
     // Attach AFTER setContent so AppCompat/EdgeToEdge sub-decor is already installed and the
     // splash overlay receives normal View attachInfo & VSYNC invalidations on Android 12-16.
-    XmusicSplashController.attachIfColdStart(this, savedInstanceState)
+    launchOverlay.attachIfColdStart(this, savedInstanceState, ::syncLaunchBars)
+    if (launchOverlay.visible) syncLaunchBars()
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -386,7 +393,7 @@ class MainActivity : AppCompatActivity() {
 
   override fun onDestroy() {
     runCatching { AppGraph.playbackManager.persistPlaybackSnapshot(sync = true) }
-    XmusicSplashController.onActivityDestroyed(this)
+    launchOverlay.detach()
     super.onDestroy()
   }
 }

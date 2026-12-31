@@ -1,25 +1,6 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-  <group
-      android:translateX="9.75"
-      android:translateY="9.5"
-      android:scaleX="0.50"
-      android:scaleY="0.50">
-    <path
-        android:pathData="M50,64.65 L50,83.35 M41.93,69.33 L58.08,78.68 M41.93,78.68 L58.08,69.33"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.4"
-        android:strokeLineCap="round"/>
-    <path
-        android:pathData="M132,35.18 L132,48.82 M126.11,38.59 L137.89,45.41 M126.11,45.41 L137.89,38.59"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.1"
-        android:strokeLineCap="round"/>
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M97,34 C97,31 101,29 105,31 C118,39 134,50 136,72 C138,89 129,101 123,105 C120,107 118,104 120,100 C124,91 125,81 120,71 C115,62 108,58 102,56 L102,117 C102,135 86,149 67,149 C50,149 39,138 39,125 C39,110 54,98 73,98 C80,98 86,100 91,103 L91,38 C91,35 93,34 97,34 Z"/>
-  </group>
-</vector>
+<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="18%">
+    <bitmap android:src="@drawable/cloud_note" android:gravity="fill"
+        android:filter="true" android:tint="@android:color/white" />
+</inset>
