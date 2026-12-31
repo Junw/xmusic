@@ -86,6 +86,10 @@
   <string name="car_library_refresh_confirm_body">Updating %1$s will add %2$d and remove %3$d local tracks. Continue?</string>
   <string name="car_shell_coverflow">Album flow</string>
   <string name="car_shell_exit_coverflow">Split view</string>
+  <string name="car_fav_added">Added to favorites</string>
+  <string name="car_fav_removed">Removed from favorites</string>
+  <string name="car_fav_empty_playlists">No favorited playlists yet</string>
+  <string name="car_fav_empty_artists">No favorited artists yet</string>
   <plurals name="car_shell_tracks">
     <item quantity="one">%1$d track</item>
     <item quantity="other">%1$d tracks</item>

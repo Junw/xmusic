@@ -294,8 +294,8 @@ internal fun SettingsSheetContent(
 
   fun importSource(url: String) {
     if (importing) return
-    val cleanUrl = url.trim()
-    if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+    val cleanUrl = com.startips.xmusic.data.script.UserApiRepository.resolveScriptImportUrl(url)
+    if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
       importError = resources.getString(R.string.user_api_btn_import_online_input_tip)
       return
     }
@@ -325,7 +325,8 @@ internal fun SettingsSheetContent(
       val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
       cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
     }.getOrNull().orEmpty()
-    if (clipText.startsWith("http://") || clipText.startsWith("https://")) {
+    val resolvedClip = com.startips.xmusic.data.script.UserApiRepository.resolveScriptImportUrl(clipText)
+    if (resolvedClip.startsWith("http://", ignoreCase = true) || resolvedClip.startsWith("https://", ignoreCase = true)) {
       urlInput = clipText
       importSource(clipText)
     } else {

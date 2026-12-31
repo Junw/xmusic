@@ -91,8 +91,18 @@ class UserApiRepository(
     const val KEY_USER_API_LIST = "@user_api__"
     private const val KEY_DEFAULT_SOURCE_SEEDED = "@user_api_default_seeded_v1"
     const val DEFAULT_SCRIPT_URL = "https://m-api.ceseet.me/script"
+    const val SHORTCUT_KEYWORD_S1 = "s1"
     internal const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
     internal const val URL_CACHE_TTL_MS = 10L * 60L * 1000L
+
+    fun resolveScriptImportUrl(rawInput: String): String {
+      val clean = rawInput.trim()
+      return if (clean.equals(SHORTCUT_KEYWORD_S1, ignoreCase = true)) {
+        DEFAULT_SCRIPT_URL
+      } else {
+        clean
+      }
+    }
 
     internal fun isUrlCacheEntryFresh(
       cachedAtMs: Long,
@@ -181,38 +191,6 @@ class UserApiRepository(
       } finally {
         hydratedDeferred.complete(Unit)
       }
-      val alreadySeeded = runCatching { storageEngine.getItem(KEY_DEFAULT_SOURCE_SEEDED) == "1" }.getOrDefault(false)
-      if (!alreadySeeded && activeApiId.isBlank() && synchronized(apisLock) { _apis.value.isEmpty() }) {
-        val expectedVersion = userSelectionVersion.get()
-        scope.launch(Dispatchers.IO) {
-          runCatching {
-            importFromUrl(
-              url = DEFAULT_SCRIPT_URL,
-              onlyIfEmptyAtVersion = expectedVersion,
-            )
-          }
-            .onSuccess { info ->
-              if (info != null) {
-                appLogRepository?.log(
-                  LogLevel.INFO,
-                  LogCategory.USER_API,
-                  info.name,
-                  "Auto-imported default source from $DEFAULT_SCRIPT_URL",
-                  alwaysRecord = true,
-                )
-              }
-            }
-            .onFailure { err ->
-              appLogRepository?.log(
-                LogLevel.WARN,
-                LogCategory.USER_API,
-                "DefaultSource",
-                "Failed to auto-import default source ($DEFAULT_SCRIPT_URL): ${err.message}",
-                alwaysRecord = true,
-              )
-            }
-        }
-      }
     }
   }
 
@@ -221,7 +199,7 @@ class UserApiRepository(
       ?: throw IllegalStateException("Import cancelled")
 
   private suspend fun importFromUrl(url: String, onlyIfEmptyAtVersion: Long?): UserApiInfo? = withContext(Dispatchers.IO) {
-    val cleanUrl = url.trim()
+    val cleanUrl = resolveScriptImportUrl(url)
     require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
       "Invalid script URL"
     }

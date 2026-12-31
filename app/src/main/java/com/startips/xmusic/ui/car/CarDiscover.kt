@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -49,6 +51,8 @@ import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.data.backup.BackupRepository
 import com.startips.xmusic.data.car.CarDailyBoundPlaylist
 import com.startips.xmusic.data.car.CarDailyMixStore
+import com.startips.xmusic.data.car.CarFavoritePlaylist
+import com.startips.xmusic.data.car.CarFavoritesStore
 import com.startips.xmusic.data.car.filterAndSortPlaylists
 import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.interleaveUniquePlaylists
@@ -149,6 +153,9 @@ internal fun CarDiscover(
   var detailId by rememberSaveable { mutableStateOf<String?>(null) }
   var detailSource by rememberSaveable { mutableStateOf("") }
   var detailTitle by rememberSaveable { mutableStateOf("") }
+  var detailCover by rememberSaveable { mutableStateOf<String?>(null) }
+  var detailAuthor by rememberSaveable { mutableStateOf("") }
+  var detailPlayCount by rememberSaveable { mutableStateOf<String?>(null) }
   var detailIsChart by rememberSaveable { mutableStateOf(false) }
   var retry by remember { mutableIntStateOf(0) }
   var playlistShuffleSeed by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -377,6 +384,9 @@ internal fun CarDiscover(
         isChart = detailIsChart,
         currentTrackId = state.currentTrack?.id,
         favorites = favorites,
+        coverUrl = detailCover,
+        author = detailAuthor,
+        playCount = detailPlayCount,
         onBack = { detailId = null },
       )
       return@Column
@@ -424,6 +434,9 @@ internal fun CarDiscover(
                 detailTitle = entry.name
                 detailSource = entry.source
                 detailId = entry.id
+                detailCover = entry.img
+                detailAuthor = entry.author
+                detailPlayCount = entry.playCount
                 detailIsChart = false
               }
             }
@@ -556,6 +569,9 @@ internal fun CarDiscover(
                       detailTitle = entry.name
                       detailSource = entry.source
                       detailId = entry.id
+                      detailCover = entry.img
+                      detailAuthor = entry.author
+                      detailPlayCount = entry.playCount
                       detailIsChart = false
                     }
                   }
@@ -634,10 +650,18 @@ internal fun CarOnlineDetailView(
   isChart: Boolean,
   currentTrackId: String?,
   favorites: Set<String>,
+  coverUrl: String? = null,
+  author: String = "",
+  playCount: String? = null,
   onBack: () -> Unit,
 ) {
   val cache = AppGraph.browseCacheRepository
   val scope = rememberCoroutineScope()
+  val snackbar = LocalXmusicSnackbar.current
+  val resources = LocalResources.current
+  val favPlaylists by CarFavoritesStore.playlists.collectAsStateWithLifecycle()
+  LaunchedEffect(Unit) { CarFavoritesStore.ensureHydrated() }
+  val isPlFav = !isChart && favPlaylists.any { it.source == source && it.id == id }
   var tracks by remember(source, id, isChart) { mutableStateOf<List<MusicTrack>>(emptyList()) }
   var page by remember(source, id, isChart) { mutableIntStateOf(1) }
   var hasMore by remember(source, id, isChart) { mutableStateOf(false) }
@@ -683,6 +707,29 @@ internal fun CarOnlineDetailView(
     ) {
       CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = onBack)
       CarText(title, 26, bold = true, modifier = Modifier.weight(1f))
+      if (!isChart) {
+        CarAction(
+          icon = if (isPlFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+          label = R.string.car_shell_favorite,
+          size = 58.dp,
+          liked = isPlFav,
+        ) {
+          scope.launch {
+            val resolvedCover = coverUrl ?: tracks.firstOrNull { !it.img.isNullOrBlank() }?.img
+            val added = CarFavoritesStore.togglePlaylist(
+              CarFavoritePlaylist(
+                source = source,
+                id = id,
+                name = title,
+                img = resolvedCover,
+                author = author,
+                playCount = playCount,
+              ),
+            )
+            snackbar?.show(resources.getString(if (added) R.string.car_fav_added else R.string.car_fav_removed))
+          }
+        }
+      }
       if (tracks.isNotEmpty()) {
         CarPill(stringResource(R.string.car_shell_all), true) {
           AppGraph.playbackManager.playTrack(tracks.first(), tracks)

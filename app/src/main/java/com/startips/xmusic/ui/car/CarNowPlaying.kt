@@ -120,8 +120,11 @@ internal fun CarNowPlaying(
   } else {
     minOf(
       (leftColWidth - 20.dp) * 0.66f,
-      bodyHeight - if (wide) 248.dp else 212.dp,
-    ).coerceIn(140.dp, 340.dp)
+      bodyHeight - if (wide) 244.dp else 208.dp,
+    ).coerceIn(140.dp, 356.dp)
+  }
+  val controlWidth = if (compact) (leftColWidth - 16.dp).coerceAtLeast(220.dp) else {
+    (side * 1.18f).coerceAtMost((leftColWidth - 24.dp).coerceAtLeast(240.dp))
   }
   val rightColHeight = (bodyHeight - 56.dp).coerceAtLeast(180.dp)
 
@@ -142,7 +145,7 @@ internal fun CarNowPlaying(
         onPrev = { AppGraph.playbackManager.playPrevious() },
       )
       Row(
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        Modifier.width(controlWidth),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -164,7 +167,7 @@ internal fun CarNowPlaying(
         }
       }
       if (track != null) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Column(Modifier.width(controlWidth)) {
           CarProgress(track.durationSec)
         }
       } else if (compact) {
@@ -180,7 +183,7 @@ internal fun CarNowPlaying(
           wide = wide,
           compact = false,
           inMiniBar = false,
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+          modifier = Modifier.width(controlWidth),
           onStart = onLibrary,
         )
       }

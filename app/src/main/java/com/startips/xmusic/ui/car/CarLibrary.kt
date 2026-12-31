@@ -40,6 +40,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.startips.xmusic.R
 import com.startips.xmusic.core.AppGraph
 import com.startips.xmusic.data.backup.BackupRepository
+import com.startips.xmusic.data.car.CarFavoriteArtist
+import com.startips.xmusic.data.car.CarFavoritePlaylist
+import com.startips.xmusic.data.car.CarFavoritesStore
+import com.startips.xmusic.data.car.formatPlayCountBadge
+import com.startips.xmusic.data.car.searchCarMusic
 import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.script.UserApiStatus
 import com.startips.xmusic.data.stats.ListeningStatsRepository
@@ -351,7 +356,10 @@ internal fun CarLibrary(
   val snackbar = LocalXmusicSnackbar.current
   val resources = LocalResources.current
   var category by rememberSaveable { mutableIntStateOf(0) }
+  var favSubTab by rememberSaveable { mutableIntStateOf(0) }
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
+  var openedFavPlaylist by remember { mutableStateOf<CarFavoritePlaylist?>(null) }
+  var openedFavArtist by remember { mutableStateOf<CarFavoriteArtist?>(null) }
   var searching by rememberSaveable { mutableStateOf(false) }
   var showImportDialog by remember { mutableStateOf(false) }
   var manualRefreshing by remember { mutableStateOf(false) }
@@ -369,6 +377,9 @@ internal fun CarLibrary(
   val lists by repo.userPlaylists.collectAsStateWithLifecycle()
   val counts by repo.playlistCounts.collectAsStateWithLifecycle()
   val autoRefreshingId by AppGraph.playlistAutoRefreshManager.autoRefreshingPlaylistId.collectAsStateWithLifecycle()
+  val favPlaylists by CarFavoritesStore.playlists.collectAsStateWithLifecycle()
+  val favArtists by CarFavoritesStore.artists.collectAsStateWithLifecycle()
+  LaunchedEffect(Unit) { CarFavoritesStore.ensureHydrated() }
   val userList = lists.firstOrNull { it.id == selected }
   val tracks = when (category) {
     0 -> repo.favoriteTracks.collectAsStateWithLifecycle().value
@@ -526,6 +537,34 @@ internal fun CarLibrary(
       CarSearchPanel(state, favorites, isActive = isActive) { searching = false }
       return@Column
     }
+    val favPl = openedFavPlaylist
+    if (favPl != null) {
+      BackHandler(enabled = isActive) { openedFavPlaylist = null }
+      CarOnlineDetailView(
+        title = favPl.name,
+        source = favPl.source,
+        id = favPl.id,
+        isChart = false,
+        currentTrackId = state.currentTrack?.id,
+        favorites = favorites,
+        coverUrl = favPl.img,
+        author = favPl.author,
+        playCount = favPl.playCount,
+        onBack = { openedFavPlaylist = null },
+      )
+      return@Column
+    }
+    val favArtist = openedFavArtist
+    if (favArtist != null) {
+      BackHandler(enabled = isActive) { openedFavArtist = null }
+      CarFavoriteArtistView(
+        artist = favArtist,
+        currentTrackId = state.currentTrack?.id,
+        favorites = favorites,
+        onBack = { openedFavArtist = null },
+      )
+      return@Column
+    }
     BackHandler(enabled = isActive && userList != null) { selected = null }
     BrowseHeader(
       title = userList?.name ?: stringResource(R.string.car_shell_library),
@@ -551,7 +590,7 @@ internal fun CarLibrary(
           CarPill(stringResource(id), category == i) { category = i; selected = null }
         }
       }
-      if (userList == null && category != 4 && tracks.isNotEmpty()) {
+      if (userList == null && category != 4 && !(category == 0 && favSubTab != 0) && tracks.isNotEmpty()) {
         CarPill(stringResource(R.string.car_shell_all), true) {
           AppGraph.playbackManager.playTrack(tracks.first(), tracks)
         }
@@ -561,7 +600,98 @@ internal fun CarLibrary(
         }
       }
     }
-    if (category == 4 && userList == null) {
+    if (category == 0 && userList == null) {
+      Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+      ) {
+        CarPill("${stringResource(R.string.car_search_tab_songs)} (${tracks.size})", favSubTab == 0) { favSubTab = 0 }
+        CarPill("${stringResource(R.string.car_search_tab_playlists)} (${favPlaylists.size})", favSubTab == 1) { favSubTab = 1 }
+        CarPill("${stringResource(R.string.car_search_tab_artists)} (${favArtists.size})", favSubTab == 2) { favSubTab = 2 }
+      }
+    }
+    if (category == 0 && userList == null && favSubTab == 1) {
+      if (favPlaylists.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CarText(stringResource(R.string.car_fav_empty_playlists), 20, muted = true)
+        }
+      } else {
+        val pairs = remember(favPlaylists) { favPlaylists.chunked(2) }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          items(pairs, key = { pair -> pair.joinToString("|") { it.key } }) { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+              pair.forEach { pl ->
+                val heat = remember(pl.playCount) { formatPlayCountBadge(pl.playCount) }
+                Row(
+                  Modifier
+                    .weight(1f)
+                    .height(88.dp)
+                    .clip(LIBRARY_CARD_SHAPE)
+                    .background(ink.copy(.08f))
+                    .border(BorderStroke(1.dp, ink.copy(.10f)), LIBRARY_CARD_SHAPE)
+                    .clickable { openedFavPlaylist = pl }
+                    .padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  CarArt(pl.img, 64.dp)
+                  Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CarText(pl.name, 18, bold = true)
+                    val sub = listOfNotNull(heat, pl.author.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    if (sub.isNotBlank()) CarText(sub, 14, muted = true)
+                  }
+                  CarAction(Icons.Rounded.Favorite, R.string.car_shell_favorite, 50.dp, liked = true) {
+                    scope.launch {
+                      CarFavoritesStore.togglePlaylist(pl)
+                      snackbar?.show(resources.getString(R.string.car_fav_removed))
+                    }
+                  }
+                }
+              }
+              if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+          }
+        }
+      }
+    } else if (category == 0 && userList == null && favSubTab == 2) {
+      if (favArtists.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CarText(stringResource(R.string.car_fav_empty_artists), 20, muted = true)
+        }
+      } else {
+        val pairs = remember(favArtists) { favArtists.chunked(2) }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          items(pairs, key = { pair -> pair.joinToString("|") { it.normalizedKey } }) { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+              pair.forEach { artist ->
+                Row(
+                  Modifier
+                    .weight(1f)
+                    .height(86.dp)
+                    .clip(LIBRARY_CARD_SHAPE)
+                    .background(ink.copy(.08f))
+                    .border(BorderStroke(1.dp, ink.copy(.10f)), LIBRARY_CARD_SHAPE)
+                    .clickable { openedFavArtist = artist }
+                    .padding(horizontal = 14.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  Box(Modifier.size(58.dp).clip(CircleShape)) { CarArt(artist.coverUrl, 58.dp) }
+                  CarText(artist.name, 19, bold = true, modifier = Modifier.weight(1f))
+                  CarAction(Icons.Rounded.Favorite, R.string.car_shell_favorite, 50.dp, liked = true) {
+                    scope.launch {
+                      CarFavoritesStore.toggleArtist(artist)
+                      snackbar?.show(resources.getString(R.string.car_fav_removed))
+                    }
+                  }
+                }
+              }
+              if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+          }
+        }
+      }
+    } else if (category == 4 && userList == null) {
       if (lists.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -604,6 +734,66 @@ internal fun CarLibrary(
       }
     } else key(category, selected) {
       CarTracks(tracks, state.currentTrack?.id, favorites)
+    }
+  }
+}
+
+@Composable
+private fun CarFavoriteArtistView(
+  artist: CarFavoriteArtist,
+  currentTrackId: String?,
+  favorites: Set<String>,
+  onBack: () -> Unit,
+) {
+  val sources = musicSources()
+  val scope = rememberCoroutineScope()
+  val snackbar = LocalXmusicSnackbar.current
+  val resources = LocalResources.current
+  val favArtists by CarFavoritesStore.artists.collectAsStateWithLifecycle()
+  val isFav = favArtists.any { it.normalizedKey == artist.normalizedKey }
+
+  val result by produceState(
+    initialValue = com.startips.xmusic.data.car.CarResults(pending = sources.size),
+    artist.name,
+    sources,
+  ) {
+    searchCarMusic(sources) { src ->
+      AppGraph.musicSdkRegistry.get(src)?.searchMusic(artist.name, 1, 24)?.list.orEmpty()
+    }.collect { value = it }
+  }
+
+  Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(
+      Modifier.fillMaxWidth().height(64.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      CarAction(Icons.AutoMirrored.Rounded.ArrowBack, R.string.car_shell_back, 62.dp, onClick = onBack)
+      CarText(artist.name, 26, bold = true, modifier = Modifier.weight(1f))
+      CarAction(
+        icon = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+        label = R.string.car_shell_favorite,
+        size = 58.dp,
+        liked = isFav,
+      ) {
+        scope.launch {
+          val added = CarFavoritesStore.toggleArtist(artist)
+          snackbar?.show(resources.getString(if (added) R.string.car_fav_added else R.string.car_fav_removed))
+        }
+      }
+      if (result.tracks.isNotEmpty()) {
+        CarPill(stringResource(R.string.car_shell_all), true) {
+          AppGraph.playbackManager.playTrack(result.tracks.first(), result.tracks)
+        }
+      }
+    }
+    if (result.pending > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (result.tracks.isEmpty() && result.pending == 0) {
+      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        CarText(stringResource(R.string.car_shell_no_match), 20, muted = true)
+      }
+    } else if (result.tracks.isNotEmpty()) {
+      CarTracks(result.tracks, currentTrackId, favorites)
     }
   }
 }

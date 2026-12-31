@@ -578,3 +578,180 @@ internal object CarDailyMixStore {
     }
   }
 }
+
+internal data class CarFavoritePlaylist(
+  val source: String,
+  val id: String,
+  val name: String,
+  val img: String? = null,
+  val author: String = "",
+  val playCount: String? = null,
+) {
+  val key: String get() = "$source|$id"
+
+  fun toJsonObject(): JSONObject = JSONObject().apply {
+    put("source", source)
+    put("id", id)
+    put("name", name)
+    if (!img.isNullOrBlank()) put("img", img)
+    if (author.isNotBlank()) put("author", author)
+    if (!playCount.isNullOrBlank()) put("playCount", playCount)
+  }
+
+  companion object {
+    fun fromJsonObject(obj: JSONObject): CarFavoritePlaylist? {
+      val source = obj.optString("source", "").trim()
+      val id = obj.optString("id", "").trim()
+      val name = obj.optString("name", "").trim()
+      if (source.isEmpty() || id.isEmpty() || name.isEmpty()) return null
+      return CarFavoritePlaylist(
+        source = source,
+        id = id,
+        name = name,
+        img = obj.optString("img", "").trim().takeIf { it.isNotEmpty() },
+        author = obj.optString("author", "").trim(),
+        playCount = obj.optString("playCount", "").trim().takeIf { it.isNotEmpty() },
+      )
+    }
+
+    fun listToJson(list: List<CarFavoritePlaylist>): String = JSONArray().apply {
+      list.forEach { put(it.toJsonObject()) }
+    }.toString()
+
+    fun listFromJson(raw: String?): List<CarFavoritePlaylist> {
+      if (raw.isNullOrBlank()) return emptyList()
+      return runCatching {
+        val arr = JSONArray(raw)
+        buildList(arr.length()) {
+          for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let(::fromJsonObject)?.let(::add)
+          }
+        }
+      }.getOrDefault(emptyList())
+    }
+  }
+}
+
+internal data class CarFavoriteArtist(
+  val name: String,
+  val coverUrl: String? = null,
+) {
+  val normalizedKey: String get() = name.trim().lowercase(Locale.ROOT)
+
+  fun toJsonObject(): JSONObject = JSONObject().apply {
+    put("name", name)
+    if (!coverUrl.isNullOrBlank()) put("coverUrl", coverUrl)
+  }
+
+  companion object {
+    fun fromJsonObject(obj: JSONObject): CarFavoriteArtist? {
+      val name = obj.optString("name", "").trim()
+      if (name.isEmpty()) return null
+      return CarFavoriteArtist(
+        name = name,
+        coverUrl = obj.optString("coverUrl", "").trim().takeIf { it.isNotEmpty() },
+      )
+    }
+
+    fun listToJson(list: List<CarFavoriteArtist>): String = JSONArray().apply {
+      list.forEach { put(it.toJsonObject()) }
+    }.toString()
+
+    fun listFromJson(raw: String?): List<CarFavoriteArtist> {
+      if (raw.isNullOrBlank()) return emptyList()
+      return runCatching {
+        val arr = JSONArray(raw)
+        buildList(arr.length()) {
+          for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let(::fromJsonObject)?.let(::add)
+          }
+        }
+      }.getOrDefault(emptyList())
+    }
+  }
+}
+
+/**
+ * Persistent Car Mode favorites for online playlists and artists (complements song favorites
+ * stored in PlaylistRepository).
+ */
+internal object CarFavoritesStore {
+  private const val KEY_FAV_PLAYLISTS = "@car_favorite_playlists_v1"
+  private const val KEY_FAV_ARTISTS = "@car_favorite_artists_v1"
+
+  @Volatile private var hydrated = false
+  private val lock = Any()
+  private val _playlists = MutableStateFlow<List<CarFavoritePlaylist>>(emptyList())
+  val playlists: StateFlow<List<CarFavoritePlaylist>> = _playlists.asStateFlow()
+
+  private val _artists = MutableStateFlow<List<CarFavoriteArtist>>(emptyList())
+  val artists: StateFlow<List<CarFavoriteArtist>> = _artists.asStateFlow()
+
+  suspend fun ensureHydrated() {
+    if (hydrated) return
+    withContext(Dispatchers.IO) {
+      if (hydrated) return@withContext
+      val engine = AppGraph.storageEngine
+      val loadedPlaylists = CarFavoritePlaylist.listFromJson(
+        runCatching { engine.getItem(KEY_FAV_PLAYLISTS) }.getOrNull(),
+      )
+      val loadedArtists = CarFavoriteArtist.listFromJson(
+        runCatching { engine.getItem(KEY_FAV_ARTISTS) }.getOrNull(),
+      )
+      synchronized(lock) {
+        if (!hydrated) {
+          _playlists.value = loadedPlaylists
+          _artists.value = loadedArtists
+          hydrated = true
+        }
+      }
+    }
+  }
+
+  suspend fun togglePlaylist(item: CarFavoritePlaylist): Boolean {
+    ensureHydrated()
+    val added: Boolean
+    val updated: List<CarFavoritePlaylist>
+    synchronized(lock) {
+      val cur = _playlists.value
+      val exists = cur.any { it.key == item.key }
+      if (exists) {
+        updated = cur.filterNot { it.key == item.key }
+        added = false
+      } else {
+        updated = listOf(item) + cur
+        added = true
+      }
+      _playlists.value = updated
+    }
+    withContext(Dispatchers.IO) {
+      runCatching { AppGraph.storageEngine.setItem(KEY_FAV_PLAYLISTS, CarFavoritePlaylist.listToJson(updated)) }
+    }
+    return added
+  }
+
+  suspend fun toggleArtist(item: CarFavoriteArtist): Boolean {
+    ensureHydrated()
+    val cleanName = item.name.trim()
+    if (cleanName.isEmpty()) return false
+    val target = item.copy(name = cleanName)
+    val added: Boolean
+    val updated: List<CarFavoriteArtist>
+    synchronized(lock) {
+      val cur = _artists.value
+      val exists = cur.any { it.normalizedKey == target.normalizedKey }
+      if (exists) {
+        updated = cur.filterNot { it.normalizedKey == target.normalizedKey }
+        added = false
+      } else {
+        updated = listOf(target) + cur
+        added = true
+      }
+      _artists.value = updated
+    }
+    withContext(Dispatchers.IO) {
+      runCatching { AppGraph.storageEngine.setItem(KEY_FAV_ARTISTS, CarFavoriteArtist.listToJson(updated)) }
+    }
+    return added
+  }
+}

@@ -3,6 +3,8 @@ package com.startips.xmusic
 import androidx.compose.ui.graphics.Color
 import com.startips.xmusic.data.car.CarDailyBoundPlaylist
 import com.startips.xmusic.data.car.CarDailyCachedTracks
+import com.startips.xmusic.data.car.CarFavoriteArtist
+import com.startips.xmusic.data.car.CarFavoritePlaylist
 import com.startips.xmusic.data.car.filterAndSortPlaylists
 import com.startips.xmusic.data.car.formatPlayCountBadge
 import com.startips.xmusic.data.car.groupTracksByAlbum
@@ -23,6 +25,7 @@ import com.startips.xmusic.data.musicsdk.common.MusicTrack
 import com.startips.xmusic.data.musicsdk.common.SongListDetailInfo
 import com.startips.xmusic.data.musicsdk.common.SongListDetailResult
 import com.startips.xmusic.data.musicsdk.common.SongListItem
+import com.startips.xmusic.data.script.UserApiRepository
 import com.startips.xmusic.data.storage.PlaylistAutoRefreshManager
 import com.startips.xmusic.data.storage.PlaylistFetchEndReason
 import com.startips.xmusic.data.storage.fetchOnlinePlaylistFull
@@ -313,5 +316,21 @@ class CarSearchUnitTest {
       PlaylistAutoRefreshManager.Companion.AutoRefreshOutcome.NEEDS_CONFIRM,
       PlaylistAutoRefreshManager.evaluateRefreshDiff(withLocalExtra, complete.tracks),
     )
+  }
+
+  @Test fun serializesFavoritePlaylistsArtistsAndResolvesS1Shortcut() {
+    val pls = listOf(
+      CarFavoritePlaylist(source = "wy", id = "101", name = "开车必听", img = "https://img/a.jpg", author = "DJ", playCount = "120万"),
+    )
+    assertEquals(pls, CarFavoritePlaylist.listFromJson(CarFavoritePlaylist.listToJson(pls)))
+
+    val artists = listOf(
+      CarFavoriteArtist(name = "周杰伦", coverUrl = "https://img/jay.jpg"),
+    )
+    assertEquals(artists, CarFavoriteArtist.listFromJson(CarFavoriteArtist.listToJson(artists)))
+
+    assertEquals(UserApiRepository.DEFAULT_SCRIPT_URL, UserApiRepository.resolveScriptImportUrl("s1"))
+    assertEquals(UserApiRepository.DEFAULT_SCRIPT_URL, UserApiRepository.resolveScriptImportUrl(" S1 "))
+    assertEquals("https://example.com/a.js", UserApiRepository.resolveScriptImportUrl("https://example.com/a.js"))
   }
 }
